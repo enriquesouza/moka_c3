@@ -1,0 +1,37 @@
+{
+  // Compilado e testado com c3c 0.8.x.
+  "langrev": "1",
+  "warnings": [ "no-unused" ],
+  "dependency-search-paths": [ "lib" ],
+  // A biblioteca em si nao depende de nenhum .c3l; so das bibliotecas C do
+  // brotli (encoder + decoder), linkadas abaixo.
+  "dependencies": [],
+  "authors": [ "Enrique Souza" ],
+  "version": "0.1.0",
+  "sources": [ "src/**" ],
+  "test-sources": [ "test/**" ],
+  // O brotli one-shot (compressTheBytesWithBrotli e o decoder usado pelos
+  // testes). Onde o Homebrew instala, no macOS com Apple Silicon. Ajuste os
+  // caminhos se o seu estiver em outro lugar.
+  "linked-libraries": [ "brotlienc", "brotlidec" ],
+  "linker-search-paths": [
+    "/opt/homebrew/opt/brotli/lib"
+  ],
+  "link-args": [
+    "-Wl,-rpath,/opt/homebrew/opt/brotli/lib"
+  ],
+  "output": "build",
+  "targets": {
+    // O pacote da biblioteca, moka_c3.c3l, para usar como dependencia de
+    // outro projeto. E o alvo padrao: "c3c build" o gera em build/.
+    "moka_c3": {
+      "type": "source-lib"
+    },
+    // A mesma biblioteca ja compilada, para linkar diretamente.
+    "moka_c3_static": {
+      "type": "static-lib"
+    }
+  },
+  "cpu": "generic",
+  "opt": "O0"
+}
