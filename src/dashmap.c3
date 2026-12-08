@@ -39,9 +39,17 @@ struct DashMap <Key, Value, SHARD_COUNT>
 fn DashMap* DashMap.init(&self, Allocator allocator)
 {
 	self.allocator = allocator;
-	foreach (&shard : self.shards)
+	foreach (i, &shard : self.shards)
 	{
-		shard.mutex.init()!!;
+		if (catch shard.mutex.init())
+		{
+			for (sz j = 0; j < i; j++)
+			{
+				self.shards[j].table.free();
+				self.shards[j].mutex.destroy();
+			}
+			return null;
+		}
 		shard.table.init(allocator);
 	}
 	return self;

@@ -151,9 +151,19 @@ fn CacheEngine* create_the_cache_engine(sz max_entries, long ttl_sec)
 		.max_entries = max_entries,
 		.ttl_sec     = ttl_sec,
 	});
-	c.tomb_lock.init()!!;
+	if (catch c.tomb_lock.init())
+	{
+		mem::free(c);
+		return null;
+	}
 	c.tombs.init(mem);
-	c.map.init(mem);
+	if (c.map.init(mem) == null)
+	{
+		c.tombs.free();
+		c.tomb_lock.destroy();
+		mem::free(c);
+		return null;
+	}
 	return c;
 }
 
@@ -224,26 +234,27 @@ fn void CacheEngine.detach_entry(&self, CacheShard* s, CacheEntry* e)
 		{
 			s.table.set(slot.flight.key, slot);
 		}
-		else
-		{
-			s.table.remove(e.key)!!;
+			else
+			{
+				(void)s.table.remove(e.key);
+			}
 		}
+		self.count.sub(1, RELAXED);
+		self.retire(e);
 	}
-	self.count.sub(1, RELAXED);
-	self.retire(e);
-}
 
-fn CacheEntry* CacheEngine.lookup_fresh(&self, CacheShard* s, String key, long now)
-{
-	Slot? slot = s.table.get(key);
-	if (@catch(slot) || slot!!.entry == null) return null;
+	fn CacheEntry* CacheEngine.lookup_fresh(&self, CacheShard* s, String key, long now)
+	{
+		if (try slot = s.table.get(key))
+		{
+			CacheEntry* e = slot.entry;
+			if (e == null) return null;
+			if (now < e.expires_at) return e;
 
-	CacheEntry* e = slot!!.entry;
-	if (now < e.expires_at) return e;
-
-	self.detach_entry(s, e);
-	return null;
-}
+			self.detach_entry(s, e);
+		}
+		return null;
+	}
 
 fn void CacheEngine.evict_one(&self)
 {
@@ -350,28 +361,41 @@ fn CachedBody* get_or_fill_the_cache(CacheEngine* cache_engine, String key_text,
 	}
 
 	// 2. Single-flight: wait on existing fill
-	if (try slot = s.table.get(key_text) && slot.flight != null)
-	{
-		InFlight* f = slot.flight;
-		f.waiters++;
-		while (!f.done) f.cond.wait(&s.mutex)!!;
-
-		CachedBody* v = null;
-		if (f.ok)
+		if (try slot = s.table.get(key_text) && slot.flight != null)
 		{
-			if (CacheEntry* hit = cache_engine.lookup_fresh(s, key_text, now_sec())) v = hit.view();
-		}
-		f.release();
-		s.mutex.unlock();
-		return v;
-	}
+			InFlight* f = slot.flight;
+			f.waiters++;
+			bool wait_ok = true;
+			while (!f.done)
+			{
+				if (catch f.cond.wait(&s.mutex))
+				{
+					wait_ok = false;
+					break;
+				}
+			}
 
-	// 3. Leader: register in-flight and fill outside lock
-	InFlight* f = mem::new(InFlight, {
-		.key     = key_text,
-		.waiters = 1,
-	});
-	f.cond.init()!!;
+			CachedBody* v = null;
+			if (wait_ok && f.ok)
+			{
+				if (CacheEntry* hit = cache_engine.lookup_fresh(s, key_text, now_sec())) v = hit.view();
+			}
+			f.release();
+			s.mutex.unlock();
+			return v;
+		}
+
+		// 3. Leader: register in-flight and fill outside lock
+		InFlight* f = mem::new(InFlight, {
+			.key     = key_text,
+			.waiters = 1,
+		});
+		if (catch f.cond.init())
+		{
+			mem::free(f);
+			s.mutex.unlock();
+			return null;
+		}
 
 	Slot slot;
 	if (try prev = s.table.get(key_text)) slot = prev;
@@ -410,14 +434,14 @@ fn CachedBody* get_or_fill_the_cache(CacheEngine* cache_engine, String key_text,
 		{
 			s.table.set(cur.entry.key, cur);
 		}
-		else
-		{
-			s.table.remove(key_text)!!;
+			else
+			{
+				(void)s.table.remove(key_text);
+			}
 		}
-	}
-	f.cond.broadcast()!!;
-	f.release();
-	s.mutex.unlock();
+		(void)f.cond.broadcast();
+		f.release();
+		s.mutex.unlock();
 
 	return view;
 }
