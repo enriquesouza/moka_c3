@@ -43,8 +43,8 @@ struct CacheEntry
 	String key;
 	String raw;
 	String brotli;
-	long expiresAt;
-	long retireAt;
+	long expires_at;
+	long retire_at;
 }
 
 struct InFlight
@@ -67,23 +67,23 @@ alias CacheShard = Shard{String, Slot};
 
 struct CacheEngine
 {
-	sz maxEntries;
-	long ttlSec;
+	sz max_entries;
+	long ttl_sec;
 	Atomic{sz} count;
-	sz sweepCursor;
+	sz sweep_cursor;
 	CacheMap map;
-	Mutex tombLock;
+	Mutex tomb_lock;
 	List{CacheEntry*} tombs;
-	long nextSweepSec;
+	long next_sweep_sec;
 }
 
 // -- Helpers ------------------------------------------------------------------
 
-fn long nowSec() @inline => ((long)time::now()) / (long)time::SEC;
+fn long now_sec() @inline => ((long)time::now()) / (long)time::SEC;
 
-fn String createTheCacheKey(String[] parts) => string::tjoin(parts, "|");
+fn String create_the_cache_key(String[] parts) => string::tjoin(parts, "|");
 
-fn CacheEntry* createTheCacheEntry(String key, String raw)
+fn CacheEntry* create_the_cache_entry(String key, String raw)
 {
 	if (raw.len == 0) return null;
 
@@ -91,20 +91,20 @@ fn CacheEntry* createTheCacheEntry(String key, String raw)
 	   the fill's body are usually request-pool memory that dies at the
 	   response send, while the entry lives for the TTL — the borrow ruling's
 	   own exception (the source's lifetime is genuinely shorter). */
-	String ownedKey = key.copy(mem);
-	String ownedRaw = raw.copy(mem);
+	String owned_key = key.copy(mem);
+	String owned_raw = raw.copy(mem);
 
 	String brotli;
 	if (raw.len >= COMPRESS_MIN_BYTES)
 	{
-		sz brotliLen = 0;
-		char* ptr = compressTheBytesWithBrotli(raw.ptr, raw.len, &brotliLen);
-		if (ptr != null) brotli = (String)ptr[:brotliLen];
+		sz brotli_len = 0;
+		char* ptr = compress_the_bytes_with_brotli(raw.ptr, raw.len, &brotli_len);
+		if (ptr != null) brotli = (String)ptr[:brotli_len];
 	}
 
 	return mem::new(CacheEntry, {
-		.key    = ownedKey,
-		.raw    = ownedRaw,
+		.key    = owned_key,
+		.raw    = owned_raw,
 		.brotli = brotli,
 	});
 }
@@ -114,13 +114,13 @@ fn CacheEntry* createTheCacheEntry(String key, String raw)
    C-law doors are free functions taking the engine or entry pointer, because
    the C doors accept nullptr and a C3 `&self` receiver traps on null before
    the guard runs.) */
-fn void disposeTheCacheEntry(CacheEntry* cacheEntry)
+fn void dispose_the_cache_entry(CacheEntry* cache_entry)
 {
-	if (cacheEntry == null) return;
-	cacheEntry.key.free(mem);
-	cacheEntry.raw.free(mem);
-	cacheEntry.brotli.free(mem);
-	mem::free(cacheEntry);
+	if (cache_entry == null) return;
+	cache_entry.key.free(mem);
+	cache_entry.raw.free(mem);
+	cache_entry.brotli.free(mem);
+	mem::free(cache_entry);
 }
 
 fn CachedBody* CacheEntry.view(&self)
@@ -143,15 +143,15 @@ fn void InFlight.release(&self)
 
 // -- Engine Lifecycle ---------------------------------------------------------
 
-fn CacheEngine* createTheCacheEngine(sz maxEntries, long ttlSec)
+fn CacheEngine* create_the_cache_engine(sz max_entries, long ttl_sec)
 {
-	if (maxEntries == 0 || ttlSec < 1) return null;
+	if (max_entries == 0 || ttl_sec < 1) return null;
 
 	CacheEngine* c = mem::new(CacheEngine, {
-		.maxEntries = maxEntries,
-		.ttlSec     = ttlSec,
+		.max_entries = max_entries,
+		.ttl_sec     = ttl_sec,
 	});
-	c.tombLock.init()!!;
+	c.tomb_lock.init()!!;
 	c.tombs.init(mem);
 	c.map.init(mem);
 	return c;
@@ -161,16 +161,16 @@ fn CacheEngine* createTheCacheEngine(sz maxEntries, long ttlSec)
    tombstones included (their grace voids at dispose). Accepts null. Call it
    only when no worker is inside getOrFillTheCache and no request is still
    sending a borrowed view — the server disposes after its workers join. */
-fn void disposeTheCacheEngine(CacheEngine* cacheEngine)
+fn void dispose_the_cache_engine(CacheEngine* cache_engine)
 {
-	if (cacheEngine == null) return;
+	if (cache_engine == null) return;
 
-	cacheEngine.map.lockAll();
-	foreach (&s : cacheEngine.map.shards)
+	cache_engine.map.lock_all();
+	foreach (&s : cache_engine.map.shards)
 	{
 		foreach (it : s.table.iter())
 		{
-			if (it.value.entry != null) disposeTheCacheEntry(it.value.entry);
+			if (it.value.entry != null) dispose_the_cache_entry(it.value.entry);
 			if (it.value.flight != null)
 			{
 				it.value.flight.cond.destroy();
@@ -178,44 +178,44 @@ fn void disposeTheCacheEngine(CacheEngine* cacheEngine)
 			}
 		}
 	}
-	cacheEngine.map.unlockAll();
-	cacheEngine.map.free();
+	cache_engine.map.unlock_all();
+	cache_engine.map.free();
 
-	cacheEngine.tombLock.lock();
-	foreach (e : cacheEngine.tombs) disposeTheCacheEntry(e);
-	cacheEngine.tombs.free();
-	cacheEngine.tombLock.unlock();
-	cacheEngine.tombLock.destroy();
+	cache_engine.tomb_lock.lock();
+	foreach (e : cache_engine.tombs) dispose_the_cache_entry(e);
+	cache_engine.tombs.free();
+	cache_engine.tomb_lock.unlock();
+	cache_engine.tomb_lock.destroy();
 
-	mem::free(cacheEngine);
+	mem::free(cache_engine);
 }
 
 // -- Internal Operations ------------------------------------------------------
 
 fn void CacheEngine.retire(&self, CacheEntry* e)
 {
-	long now   = nowSec();
-	e.retireAt = now + TOMBSTONE_GRACE_SEC;
+	long now   = now_sec();
+	e.retire_at = now + TOMBSTONE_GRACE_SEC;
 
-	self.tombLock.lock();
-	defer self.tombLock.unlock();
+	self.tomb_lock.lock();
+	defer self.tomb_lock.unlock();
 
 	self.tombs.push(e);
-	if (now < self.nextSweepSec) return;
+	if (now < self.next_sweep_sec) return;
 
-	self.nextSweepSec = now + 1;
+	self.next_sweep_sec = now + 1;
 	for (sz i = self.tombs.len(); i > 0; i--)
 	{
 		CacheEntry* t = self.tombs[i - 1];
-		if (now >= t.retireAt)
+		if (now >= t.retire_at)
 		{
-			disposeTheCacheEntry(t);
+			dispose_the_cache_entry(t);
 			self.tombs.remove_at(i - 1);
 		}
 	}
 }
 
-fn void CacheEngine.detachEntry(&self, CacheShard* s, CacheEntry* e)
+fn void CacheEngine.detach_entry(&self, CacheShard* s, CacheEntry* e)
 {
 	if (try slot = s.table.get(e.key))
 	{
@@ -233,29 +233,29 @@ fn void CacheEngine.detachEntry(&self, CacheShard* s, CacheEntry* e)
 	self.retire(e);
 }
 
-fn CacheEntry* CacheEngine.lookupFresh(&self, CacheShard* s, String key, long now)
+fn CacheEntry* CacheEngine.lookup_fresh(&self, CacheShard* s, String key, long now)
 {
 	Slot? slot = s.table.get(key);
 	if (@catch(slot) || slot!!.entry == null) return null;
 
 	CacheEntry* e = slot!!.entry;
-	if (now < e.expiresAt) return e;
+	if (now < e.expires_at) return e;
 
-	self.detachEntry(s, e);
+	self.detach_entry(s, e);
 	return null;
 }
 
-fn void CacheEngine.evictOne(&self)
+fn void CacheEngine.evict_one(&self)
 {
 	sz total = self.count.load(RELAXED);
 	if (total == 0) return;
 
-	sz start            = self.sweepCursor % total;
+	sz start            = self.sweep_cursor % total;
 	sz seen             = 0;
-	sz lastIdx          = 0;
-	long now            = nowSec();
+	sz last_idx          = 0;
+	long now            = now_sec();
 	CacheEntry* victim  = null;
-	CacheShard* victimS = null;
+	CacheShard* victim_s = null;
 
 	for (int pass = 0; pass < 2 && seen < SWEEP_WINDOW; pass++)
 	{
@@ -267,20 +267,20 @@ fn void CacheEngine.evictOne(&self)
 				CacheEntry* e = it.value.entry;
 				if (e == null) continue;
 
-				bool inWin = pass == 0 ? (idx >= start) : (idx < start);
-				if (inWin)
+				bool in_win = pass == 0 ? (idx >= start) : (idx < start);
+				if (in_win)
 				{
-					lastIdx = idx;
-					if (now >= e.expiresAt)
+					last_idx = idx;
+					if (now >= e.expires_at)
 					{
-						self.sweepCursor = (lastIdx + 1) % total;
-						self.detachEntry(s, e);
+						self.sweep_cursor = (last_idx + 1) % total;
+						self.detach_entry(s, e);
 						return;
 					}
-					if (victim == null || e.expiresAt < victim.expiresAt)
+					if (victim == null || e.expires_at < victim.expires_at)
 					{
 						victim  = e;
-						victimS = s;
+						victim_s = s;
 					}
 					if (++seen >= SWEEP_WINDOW) break;
 				}
@@ -290,13 +290,13 @@ fn void CacheEngine.evictOne(&self)
 		}
 	}
 
-	self.sweepCursor = (lastIdx + 1) % total;
-	if (victim != null) self.detachEntry(victimS, victim);
+	self.sweep_cursor = (last_idx + 1) % total;
+	if (victim != null) self.detach_entry(victim_s, victim);
 }
 
-fn void CacheEngine.putEntry(&self, CacheShard* s, CacheEntry* e)
+fn void CacheEngine.put_entry(&self, CacheShard* s, CacheEntry* e)
 {
-	e.expiresAt = nowSec() + self.ttlSec;
+	e.expires_at = now_sec() + self.ttl_sec;
 	Slot slot;
 	if (try prev = s.table.get(e.key))
 	{
@@ -332,17 +332,17 @@ fn void CacheEngine.putEntry(&self, CacheShard* s, CacheEntry* e)
  * readable by the tombstone grace. Either way the view is good through the
  * request's send; the struct dies with the request pool.
  */
-fn CachedBody* getOrFillTheCache(CacheEngine* cacheEngine, String keyText, FillFn fillFunction, void* fillContext)
+fn CachedBody* get_or_fill_the_cache(CacheEngine* cache_engine, String key_text, FillFn fill_function, void* fill_context)
 {
-	if (cacheEngine == null || keyText.len == 0 || fillFunction == null) return null;
+	if (cache_engine == null || key_text.len == 0 || fill_function == null) return null;
 
-	CacheShard* s = cacheEngine.map.shard(keyText);
-	long now      = nowSec();
+	CacheShard* s = cache_engine.map.shard(key_text);
+	long now      = now_sec();
 
 	s.mutex.lock();
 
 	// 1. Fast path: cache hit
-	if (CacheEntry* hit = cacheEngine.lookupFresh(s, keyText, now))
+	if (CacheEntry* hit = cache_engine.lookup_fresh(s, key_text, now))
 	{
 		CachedBody* v = hit.view();
 		s.mutex.unlock();
@@ -350,7 +350,7 @@ fn CachedBody* getOrFillTheCache(CacheEngine* cacheEngine, String keyText, FillF
 	}
 
 	// 2. Single-flight: wait on existing fill
-	if (try slot = s.table.get(keyText) && slot.flight != null)
+	if (try slot = s.table.get(key_text) && slot.flight != null)
 	{
 		InFlight* f = slot.flight;
 		f.waiters++;
@@ -359,7 +359,7 @@ fn CachedBody* getOrFillTheCache(CacheEngine* cacheEngine, String keyText, FillF
 		CachedBody* v = null;
 		if (f.ok)
 		{
-			if (CacheEntry* hit = cacheEngine.lookupFresh(s, keyText, nowSec())) v = hit.view();
+			if (CacheEntry* hit = cache_engine.lookup_fresh(s, key_text, now_sec())) v = hit.view();
 		}
 		f.release();
 		s.mutex.unlock();
@@ -368,42 +368,42 @@ fn CachedBody* getOrFillTheCache(CacheEngine* cacheEngine, String keyText, FillF
 
 	// 3. Leader: register in-flight and fill outside lock
 	InFlight* f = mem::new(InFlight, {
-		.key     = keyText,
+		.key     = key_text,
 		.waiters = 1,
 	});
 	f.cond.init()!!;
 
 	Slot slot;
-	if (try prev = s.table.get(keyText)) slot = prev;
+	if (try prev = s.table.get(key_text)) slot = prev;
 	slot.flight = f;
 	s.table.set(slot.entry != null ? slot.entry.key : f.key, slot);
 	s.mutex.unlock();
 
-	String raw        = fillFunction(fillContext);
-	CacheEntry* entry = createTheCacheEntry(keyText, raw);
+	String raw        = fill_function(fill_context);
+	CacheEntry* entry = create_the_cache_entry(key_text, raw);
 	CachedBody* view  = entry != null ? entry.view() : null;
 
 	if (entry != null)
 	{
-		if (cacheEngine.count.load(RELAXED) < cacheEngine.maxEntries)
+		if (cache_engine.count.load(RELAXED) < cache_engine.max_entries)
 		{
 			s.mutex.lock();
-			cacheEngine.putEntry(s, entry);
+			cache_engine.put_entry(s, entry);
 			s.mutex.unlock();
 		}
 		else
 		{
-			cacheEngine.map.lockAll();
-			while (cacheEngine.count.load(RELAXED) >= cacheEngine.maxEntries) cacheEngine.evictOne();
-			cacheEngine.putEntry(s, entry);
-			cacheEngine.map.unlockAll();
+			cache_engine.map.lock_all();
+			while (cache_engine.count.load(RELAXED) >= cache_engine.max_entries) cache_engine.evict_one();
+			cache_engine.put_entry(s, entry);
+			cache_engine.map.unlock_all();
 		}
 	}
 
 	s.mutex.lock();
 	f.done = true;
 	f.ok   = entry != null;
-	if (try cur = s.table.get(keyText))
+	if (try cur = s.table.get(key_text))
 	{
 		cur.flight = null;
 		if (cur.entry != null)
@@ -412,7 +412,7 @@ fn CachedBody* getOrFillTheCache(CacheEngine* cacheEngine, String keyText, FillF
 		}
 		else
 		{
-			s.table.remove(keyText)!!;
+			s.table.remove(key_text)!!;
 		}
 	}
 	f.cond.broadcast()!!;
@@ -424,17 +424,17 @@ fn CachedBody* getOrFillTheCache(CacheEngine* cacheEngine, String keyText, FillF
 
 /* Drops one entry so the next read refills it. Write paths call this AFTER
    the store's own commit. Accepts a null engine or an empty key. */
-fn void forgetTheCacheKey(CacheEngine* cacheEngine, String keyText)
+fn void forget_the_cache_key(CacheEngine* cache_engine, String key_text)
 {
-	if (cacheEngine == null || keyText.len == 0) return;
+	if (cache_engine == null || key_text.len == 0) return;
 
-	CacheShard* s = cacheEngine.map.shard(keyText);
+	CacheShard* s = cache_engine.map.shard(key_text);
 	s.mutex.lock();
 	defer s.mutex.unlock();
 
-	if (try slot = s.table.get(keyText) && slot.entry != null)
+	if (try slot = s.table.get(key_text) && slot.entry != null)
 	{
-		cacheEngine.detachEntry(s, slot.entry);
+		cache_engine.detach_entry(s, slot.entry);
 	}
 }
 
@@ -443,27 +443,27 @@ fn void forgetTheCacheKey(CacheEngine* cacheEngine, String keyText)
    rendered from. The engine, its capacity, and its time to live survive;
    only the entries go. A fill that is already running may store its finished
    entry after the flush, which is fresh data by definition. Accepts null. */
-fn void flushTheWholeCache(CacheEngine* cacheEngine)
+fn void flush_the_whole_cache(CacheEngine* cache_engine)
 {
-	if (cacheEngine == null) return;
+	if (cache_engine == null) return;
 
-	cacheEngine.map.lockAll();
-	defer cacheEngine.map.unlockAll();
+	cache_engine.map.lock_all();
+	defer cache_engine.map.unlock_all();
 
-	foreach (&s : cacheEngine.map.shards)
+	foreach (&s : cache_engine.map.shards)
 	{
 		foreach (it : s.table.iter())
 		{
-			if (it.value.entry != null) cacheEngine.retire(it.value.entry);
+			if (it.value.entry != null) cache_engine.retire(it.value.entry);
 		}
 		s.table.clear();
 	}
-	cacheEngine.count.store(0, RELAXED);
+	cache_engine.count.store(0, RELAXED);
 }
 
 /* Answers how many live (non-tombstoned) entries the engine holds; zero for
    a null engine (the cache-off boot). Metrics and health endpoints read it. */
-fn long countTheLiveCacheEntries(CacheEngine* cacheEngine)
+fn long count_the_live_cache_entries(CacheEngine* cache_engine)
 {
-	return cacheEngine == null ? 0 : (long)cacheEngine.count.load(RELAXED);
+	return cache_engine == null ? 0 : (long)cache_engine.count.load(RELAXED);
 }

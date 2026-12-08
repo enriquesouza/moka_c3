@@ -27,97 +27,97 @@ const String PATTERN_TEXT = "moka::body::pattern;";
 
 /* The one random-bytes read both cache suites use (the C twin's random
    helper): one /dev/urandom slurp, true when the destination filled whole. */
-fn bool fillWithTheRandomBytes(char* destinationBytes, sz destinationByteCount)
+fn bool fill_with_the_random_bytes(char* destination_bytes, sz destination_byte_count)
 {
-    CFile randomSource = libc::fopen("/dev/urandom", "rb");
-    if (randomSource == null)
+    CFile random_source = libc::fopen("/dev/urandom", "rb");
+    if (random_source == null)
     {
         return false;
     }
-    bool filled = libc::fread((void*)destinationBytes, 1, (usz)destinationByteCount, randomSource) == (usz)destinationByteCount;
-    libc::fclose(randomSource);
+    bool filled = libc::fread((void*)destination_bytes, 1, (usz)destination_byte_count, random_source) == (usz)destination_byte_count;
+    libc::fclose(random_source);
     return filled;
 }
 
-fn void fillWithThePatternText(char* destinationBytes, sz destinationByteCount)
+fn void fill_with_the_pattern_text(char* destination_bytes, sz destination_byte_count)
 {
-    foreach (i, destinationByte : destinationBytes[:destinationByteCount])
+    foreach (i, destination_byte : destination_bytes[:destination_byte_count])
     {
-        destinationBytes[i] = PATTERN_TEXT[i % PATTERN_TEXT.len];
+        destination_bytes[i] = PATTERN_TEXT[i % PATTERN_TEXT.len];
     }
 }
 
-fn void checkTheDecodedBytesMatchTheInput(char* compressedBytes, sz compressedByteCount, char* inputBytes, sz inputByteCount)
+fn void check_the_decoded_bytes_match_the_input(char* compressed_bytes, sz compressed_byte_count, char* input_bytes, sz input_byte_count)
 {
-    char* decompressedBytes = (char*)alloc::malloc(mem, inputByteCount);
-    CULongLong decodedByteCount = (CULongLong)inputByteCount;
-    CInt decodeResult = brotliDecoderDecompress((CULongLong)compressedByteCount, (void*)compressedBytes,
-            &decodedByteCount, (void*)decompressedBytes);
-    assert(decodeResult == BROTLI_DECODER_RESULT_SUCCESS, "the compressed bytes must decode");
-    assert((sz)decodedByteCount == inputByteCount, "the decoded length must match the input length");
-    assert(mem::equals(decompressedBytes, (void*)inputBytes, inputByteCount), "the decoded bytes must match the input bytes");
-    alloc::free(mem, decompressedBytes);
+    char* decompressed_bytes = (char*)alloc::malloc(mem, input_byte_count);
+    CULongLong decoded_byte_count = (CULongLong)input_byte_count;
+    CInt decode_result = brotli_decoder_decompress((CULongLong)compressed_byte_count, (void*)compressed_bytes,
+            &decoded_byte_count, (void*)decompressed_bytes);
+    assert(decode_result == BROTLI_DECODER_RESULT_SUCCESS, "the compressed bytes must decode");
+    assert((sz)decoded_byte_count == input_byte_count, "the decoded length must match the input length");
+    assert(mem::equals(decompressed_bytes, (void*)input_bytes, input_byte_count), "the decoded bytes must match the input bytes");
+    alloc::free(mem, decompressed_bytes);
 }
 
-fn void probeACompressibleBodyRoundTrips() @test
+fn void probe_a_compressible_body_round_trips() @test
 {
-    char* inputBytes = (char*)alloc::malloc(mem, ROUNDTRIP_INPUT_BYTE_COUNT);
-    fillWithThePatternText(inputBytes, ROUNDTRIP_INPUT_BYTE_COUNT);
+    char* input_bytes = (char*)alloc::malloc(mem, ROUNDTRIP_INPUT_BYTE_COUNT);
+    fill_with_the_pattern_text(input_bytes, ROUNDTRIP_INPUT_BYTE_COUNT);
 
-    sz compressedByteCount = 0;
-    char* compressedBytes = compressTheBytesWithBrotli(inputBytes, ROUNDTRIP_INPUT_BYTE_COUNT, &compressedByteCount);
-    assert(compressedBytes != null, "the compressible body must compress");
-    assert(compressedByteCount > 0, "the compressed body must carry bytes");
-    assert(compressedByteCount < ROUNDTRIP_INPUT_BYTE_COUNT, "the compressed body must be strictly smaller");
-    checkTheDecodedBytesMatchTheInput(compressedBytes, compressedByteCount, inputBytes, ROUNDTRIP_INPUT_BYTE_COUNT);
+    sz compressed_byte_count = 0;
+    char* compressed_bytes = compress_the_bytes_with_brotli(input_bytes, ROUNDTRIP_INPUT_BYTE_COUNT, &compressed_byte_count);
+    assert(compressed_bytes != null, "the compressible body must compress");
+    assert(compressed_byte_count > 0, "the compressed body must carry bytes");
+    assert(compressed_byte_count < ROUNDTRIP_INPUT_BYTE_COUNT, "the compressed body must be strictly smaller");
+    check_the_decoded_bytes_match_the_input(compressed_bytes, compressed_byte_count, input_bytes, ROUNDTRIP_INPUT_BYTE_COUNT);
 
     /* Brotli is deterministic: a second run gives the very same bytes. */
-    sz secondCompressedByteCount = 0;
-    char* secondCompressedBytes = compressTheBytesWithBrotli(inputBytes, ROUNDTRIP_INPUT_BYTE_COUNT, &secondCompressedByteCount);
-    assert(secondCompressedBytes != null, "the second compression must succeed");
-    assert(secondCompressedByteCount == compressedByteCount, "both runs must agree on the length");
-    assert(mem::equals(secondCompressedBytes, (void*)compressedBytes, compressedByteCount), "both runs must agree on the bytes");
+    sz second_compressed_byte_count = 0;
+    char* second_compressed_bytes = compress_the_bytes_with_brotli(input_bytes, ROUNDTRIP_INPUT_BYTE_COUNT, &second_compressed_byte_count);
+    assert(second_compressed_bytes != null, "the second compression must succeed");
+    assert(second_compressed_byte_count == compressed_byte_count, "both runs must agree on the length");
+    assert(mem::equals(second_compressed_bytes, (void*)compressed_bytes, compressed_byte_count), "both runs must agree on the bytes");
 
-    alloc::free(mem, secondCompressedBytes);
-    alloc::free(mem, compressedBytes);
-    alloc::free(mem, inputBytes);
+    alloc::free(mem, second_compressed_bytes);
+    alloc::free(mem, compressed_bytes);
+    alloc::free(mem, input_bytes);
 }
 
-fn void probeNilAndEmptyInputsGiveNull() @test
+fn void probe_nil_and_empty_inputs_give_null() @test
 {
-    char* someBytes = (char*)"some bytes".ptr;
-    sz outputByteCount = 7;
-    assert(compressTheBytesWithBrotli(null, 10, &outputByteCount) == null, "a null input is refused");
-    assert(outputByteCount == 0, "a refused compression writes no length");
-    assert(compressTheBytesWithBrotli(someBytes, 0, &outputByteCount) == null, "an empty input is refused");
-    assert(outputByteCount == 0, "an empty refusal writes no length");
+    char* some_bytes = (char*)"some bytes".ptr;
+    sz output_byte_count = 7;
+    assert(compress_the_bytes_with_brotli(null, 10, &output_byte_count) == null, "a null input is refused");
+    assert(output_byte_count == 0, "a refused compression writes no length");
+    assert(compress_the_bytes_with_brotli(some_bytes, 0, &output_byte_count) == null, "an empty input is refused");
+    assert(output_byte_count == 0, "an empty refusal writes no length");
 }
 
-fn void probeIncompressibleInputIsRefused() @test
+fn void probe_incompressible_input_is_refused() @test
 {
-    char* randomBytes = (char*)alloc::malloc(mem, RANDOM_INPUT_BYTE_COUNT);
-    assert(fillWithTheRandomBytes(randomBytes, RANDOM_INPUT_BYTE_COUNT), "urandom must fill the body");
+    char* random_bytes = (char*)alloc::malloc(mem, RANDOM_INPUT_BYTE_COUNT);
+    assert(fill_with_the_random_bytes(random_bytes, RANDOM_INPUT_BYTE_COUNT), "urandom must fill the body");
 
-    sz compressedByteCount = 0;
+    sz compressed_byte_count = 0;
     /* Random bytes cannot shrink; the policy keeps the raw bytes alone. */
-    assert(compressTheBytesWithBrotli(randomBytes, RANDOM_INPUT_BYTE_COUNT, &compressedByteCount) == null,
+    assert(compress_the_bytes_with_brotli(random_bytes, RANDOM_INPUT_BYTE_COUNT, &compressed_byte_count) == null,
             "an incompressible body is refused");
-    assert(compressedByteCount == 0, "a refused compression writes no length");
+    assert(compressed_byte_count == 0, "a refused compression writes no length");
 
-    alloc::free(mem, randomBytes);
+    alloc::free(mem, random_bytes);
 }
 
-fn void probeTheResultIsStrictlySmallerAtThePolicyThreshold() @test
+fn void probe_the_result_is_strictly_smaller_at_the_policy_threshold() @test
 {
-    char* inputBytes = (char*)alloc::malloc(mem, THRESHOLD_INPUT_BYTE_COUNT);
-    mem::set(inputBytes, 'y', THRESHOLD_INPUT_BYTE_COUNT);
+    char* input_bytes = (char*)alloc::malloc(mem, THRESHOLD_INPUT_BYTE_COUNT);
+    mem::set(input_bytes, 'y', THRESHOLD_INPUT_BYTE_COUNT);
 
-    sz compressedByteCount = 0;
-    char* compressedBytes = compressTheBytesWithBrotli(inputBytes, THRESHOLD_INPUT_BYTE_COUNT, &compressedByteCount);
-    assert(compressedBytes != null, "the threshold body must compress");
-    assert(compressedByteCount < THRESHOLD_INPUT_BYTE_COUNT, "the threshold body must shrink strictly");
-    checkTheDecodedBytesMatchTheInput(compressedBytes, compressedByteCount, inputBytes, THRESHOLD_INPUT_BYTE_COUNT);
+    sz compressed_byte_count = 0;
+    char* compressed_bytes = compress_the_bytes_with_brotli(input_bytes, THRESHOLD_INPUT_BYTE_COUNT, &compressed_byte_count);
+    assert(compressed_bytes != null, "the threshold body must compress");
+    assert(compressed_byte_count < THRESHOLD_INPUT_BYTE_COUNT, "the threshold body must shrink strictly");
+    check_the_decoded_bytes_match_the_input(compressed_bytes, compressed_byte_count, input_bytes, THRESHOLD_INPUT_BYTE_COUNT);
 
-    alloc::free(mem, compressedBytes);
-    alloc::free(mem, inputBytes);
+    alloc::free(mem, compressed_bytes);
+    alloc::free(mem, input_bytes);
 }

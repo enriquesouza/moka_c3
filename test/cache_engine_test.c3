@@ -46,87 +46,87 @@ alias TheTestRunCount = Atomic{sz};
 /* One fill that counts its runs and always answers the same body text. */
 struct CountingFill
 {
-    TheTestRunCount runCount;
-    String bodyText;
+    TheTestRunCount run_count;
+    String body_text;
 }
 
-fn void prepareTheCountingFill(CountingFill* countingFill, String bodyText)
+fn void prepare_the_counting_fill(CountingFill* counting_fill, String body_text)
 {
-    countingFill.runCount.store(0, RELAXED);
-    countingFill.bodyText = bodyText;
+    counting_fill.run_count.store(0, RELAXED);
+    counting_fill.body_text = body_text;
 }
 
-fn String fillWithTheCountedBody(void* fillContext)
+fn String fill_with_the_counted_body(void* fill_context)
 {
-    CountingFill* countingFill = (CountingFill*)fillContext;
-    countingFill.runCount.add(1, RELAXED);
-    return countingFill.bodyText;
+    CountingFill* counting_fill = (CountingFill*)fill_context;
+    counting_fill.run_count.add(1, RELAXED);
+    return counting_fill.body_text;
 }
 
-fn void checkTheCachedBodyText(CachedBody* cachedBody, String expectedBodyText)
+fn void check_the_cached_body_text(CachedBody* cached_body, String expected_body_text)
 {
-    assert(cachedBody != null, "the cache body must answer");
-    assert(cachedBody.raw.len == expectedBodyText.len, "the body byte count must match");
-    assert(cachedBody.raw == expectedBodyText, "the body bytes must match");
+    assert(cached_body != null, "the cache body must answer");
+    assert(cached_body.raw.len == expected_body_text.len, "the body byte count must match");
+    assert(cached_body.raw == expected_body_text, "the body bytes must match");
 }
 
 // -- creation ----------------------------------------------------------------
 
-fn void probeTheEngineCreationRefusesImpossibleValues() @test
+fn void probe_the_engine_creation_refuses_impossible_values() @test
 {
-    assert(createTheCacheEngine(0, 60) == null, "zero capacity is refused");
-    assert(createTheCacheEngine(4, 0) == null, "zero time to live is refused");
-    assert(createTheCacheEngine(4, -1) == null, "a negative time to live is refused");
-    CacheEngine* workingEngine = createTheCacheEngine(4, 60);
-    assert(workingEngine != null, "the working engine must create");
-    disposeTheCacheEngine(workingEngine);
-    disposeTheCacheEngine(null);
+    assert(create_the_cache_engine(0, 60) == null, "zero capacity is refused");
+    assert(create_the_cache_engine(4, 0) == null, "zero time to live is refused");
+    assert(create_the_cache_engine(4, -1) == null, "a negative time to live is refused");
+    CacheEngine* working_engine = create_the_cache_engine(4, 60);
+    assert(working_engine != null, "the working engine must create");
+    dispose_the_cache_engine(working_engine);
+    dispose_the_cache_engine(null);
 }
 
 // -- get or fill, the single-thread story ---------------------------------------
 
-fn void probeTheGetOrFillRunsTheFillOnceAndThenHits() @test
+fn void probe_the_get_or_fill_runs_the_fill_once_and_then_hits() @test
 {
     @pool()
     {
-        CacheEngine* cacheEngine = createTheCacheEngine(8, 60);
-        assert(cacheEngine != null, "the engine must create");
+        CacheEngine* cache_engine = create_the_cache_engine(8, 60);
+        assert(cache_engine != null, "the engine must create");
 
-        CountingFill countingFill = {};
-        prepareTheCountingFill(&countingFill, "the-first-body");
+        CountingFill counting_fill = {};
+        prepare_the_counting_fill(&counting_fill, "the-first-body");
 
-        CachedBody* filledBody = getOrFillTheCache(cacheEngine, "story|key", &fillWithTheCountedBody, (void*)&countingFill);
-        checkTheCachedBodyText(filledBody, "the-first-body");
-        assert(countingFill.runCount.load(RELAXED) == 1, "the miss must run the fill once");
+        CachedBody* filled_body = get_or_fill_the_cache(cache_engine, "story|key", &fill_with_the_counted_body, (void*)&counting_fill);
+        check_the_cached_body_text(filled_body, "the-first-body");
+        assert(counting_fill.run_count.load(RELAXED) == 1, "the miss must run the fill once");
 
-        CachedBody* hitBody = getOrFillTheCache(cacheEngine, "story|key", &fillWithTheCountedBody, (void*)&countingFill);
-        checkTheCachedBodyText(hitBody, "the-first-body");
-        assert(countingFill.runCount.load(RELAXED) == 1, "the hit must not run the fill again");
+        CachedBody* hit_body = get_or_fill_the_cache(cache_engine, "story|key", &fill_with_the_counted_body, (void*)&counting_fill);
+        check_the_cached_body_text(hit_body, "the-first-body");
+        assert(counting_fill.run_count.load(RELAXED) == 1, "the hit must not run the fill again");
 
-        disposeTheCacheEngine(cacheEngine);
+        dispose_the_cache_engine(cache_engine);
     };
 }
 
-fn void probeAnEmptyFillIsNeverStored() @test
+fn void probe_an_empty_fill_is_never_stored() @test
 {
     @pool()
     {
-        CacheEngine* cacheEngine = createTheCacheEngine(8, 60);
-        assert(cacheEngine != null, "the engine must create");
+        CacheEngine* cache_engine = create_the_cache_engine(8, 60);
+        assert(cache_engine != null, "the engine must create");
 
-        CountingFill countingFill = {};
-        prepareTheCountingFill(&countingFill, "");
+        CountingFill counting_fill = {};
+        prepare_the_counting_fill(&counting_fill, "");
 
         /* The fill below "succeeds" with an empty body; the engine must
            refuse to store it and answer null both times, refilling every
            call. */
-        CachedBody* firstBody = getOrFillTheCache(cacheEngine, "empty|key", &fillWithTheCountedBody, (void*)&countingFill);
-        assert(firstBody == null, "an empty fill must answer null");
-        CachedBody* secondBody = getOrFillTheCache(cacheEngine, "empty|key", &fillWithTheCountedBody, (void*)&countingFill);
-        assert(secondBody == null, "the refilled empty fill must answer null too");
-        assert(countingFill.runCount.load(RELAXED) == 2, "both calls must run the fill");
+        CachedBody* first_body = get_or_fill_the_cache(cache_engine, "empty|key", &fill_with_the_counted_body, (void*)&counting_fill);
+        assert(first_body == null, "an empty fill must answer null");
+        CachedBody* second_body = get_or_fill_the_cache(cache_engine, "empty|key", &fill_with_the_counted_body, (void*)&counting_fill);
+        assert(second_body == null, "the refilled empty fill must answer null too");
+        assert(counting_fill.run_count.load(RELAXED) == 2, "both calls must run the fill");
 
-        disposeTheCacheEngine(cacheEngine);
+        dispose_the_cache_engine(cache_engine);
     };
 }
 
@@ -138,366 +138,366 @@ struct StartGate
 {
     thread::Mutex mutex;
     thread::ConditionVariable condition;
-    int waiterCount;
-    int totalCount;
+    int waiter_count;
+    int total_count;
 }
 
-fn void prepareTheStartGate(StartGate* startGate, int totalCount)
+fn void prepare_the_start_gate(StartGate* start_gate, int total_count)
 {
-    startGate.mutex.init()!!;
-    startGate.condition.init()!!;
-    startGate.waiterCount = 0;
-    startGate.totalCount = totalCount;
+    start_gate.mutex.init()!!;
+    start_gate.condition.init()!!;
+    start_gate.waiter_count = 0;
+    start_gate.total_count = total_count;
 }
 
-fn void waitAtTheStartGate(StartGate* startGate)
+fn void wait_at_the_start_gate(StartGate* start_gate)
 {
-    startGate.mutex.lock();
-    startGate.waiterCount += 1;
-    if (startGate.waiterCount == startGate.totalCount)
+    start_gate.mutex.lock();
+    start_gate.waiter_count += 1;
+    if (start_gate.waiter_count == start_gate.total_count)
     {
-        startGate.condition.broadcast()!!;
+        start_gate.condition.broadcast()!!;
     }
-    while (startGate.waiterCount < startGate.totalCount)
+    while (start_gate.waiter_count < start_gate.total_count)
     {
-        startGate.condition.wait(&startGate.mutex)!!;
+        start_gate.condition.wait(&start_gate.mutex)!!;
     }
-    startGate.mutex.unlock();
+    start_gate.mutex.unlock();
 }
 
-fn void disposeTheStartGate(StartGate* startGate)
+fn void dispose_the_start_gate(StartGate* start_gate)
 {
-    startGate.mutex.destroy();
-    startGate.condition.destroy();
+    start_gate.mutex.destroy();
+    start_gate.condition.destroy();
 }
 
 struct RaceShared
 {
-    CacheEngine* cacheEngine;
-    String keyText;
-    String bodyText;
-    StartGate* startGate;
-    TheTestRunCount fillRunCount;
-    TheTestRunCount failureCount;
+    CacheEngine* cache_engine;
+    String key_text;
+    String body_text;
+    StartGate* start_gate;
+    TheTestRunCount fill_run_count;
+    TheTestRunCount failure_count;
 }
 
-fn String fillTheRaceBody(void* fillContext)
+fn String fill_the_race_body(void* fill_context)
 {
-    RaceShared* shared = (RaceShared*)fillContext;
-    shared.fillRunCount.add(1, RELAXED);
+    RaceShared* shared = (RaceShared*)fill_context;
+    shared.fill_run_count.add(1, RELAXED);
     thread::sleep_ms(RACE_FILL_SLEEP_MILLISECONDS)!!; /* widen the in-flight window */
-    return shared.bodyText;
+    return shared.body_text;
 }
 
-fn int runTheRaceWorker(void* argument)
+fn int run_the_race_worker(void* argument)
 {
     RaceShared* shared = (RaceShared*)argument;
-    waitAtTheStartGate(shared.startGate);
+    wait_at_the_start_gate(shared.start_gate);
     /* A spawned thread carries no temp allocator until it opens one: the
        worker's request pool is explicit here, where a live request would
        already sit inside its own @pool. */
     @pool_init(mem, 1_000_000)
     {
-        CachedBody* cachedBody = getOrFillTheCache(shared.cacheEngine, shared.keyText, &fillTheRaceBody, (void*)shared);
-        if (cachedBody == null || cachedBody.raw != shared.bodyText)
+        CachedBody* cached_body = get_or_fill_the_cache(shared.cache_engine, shared.key_text, &fill_the_race_body, (void*)shared);
+        if (cached_body == null || cached_body.raw != shared.body_text)
         {
-            shared.failureCount.add(1, RELAXED);
+            shared.failure_count.add(1, RELAXED);
         }
     };
     return 0;
 }
 
-fn void probeEightThreadsRaceAndTheFillRunsOnce() @test
+fn void probe_eight_threads_race_and_the_fill_runs_once() @test
 {
-    CacheEngine* cacheEngine = createTheCacheEngine(64, 60);
-    assert(cacheEngine != null, "the engine must create");
+    CacheEngine* cache_engine = create_the_cache_engine(64, 60);
+    assert(cache_engine != null, "the engine must create");
 
     RaceShared shared = {};
-    shared.cacheEngine = cacheEngine;
-    shared.keyText = "race|one-missing-key";
-    shared.bodyText = "the-shared-race-body";
-    shared.fillRunCount.store(0, RELAXED);
-    shared.failureCount.store(0, RELAXED);
-    StartGate startGate;
-    prepareTheStartGate(&startGate, RACE_THREAD_COUNT);
-    shared.startGate = &startGate;
+    shared.cache_engine = cache_engine;
+    shared.key_text = "race|one-missing-key";
+    shared.body_text = "the-shared-race-body";
+    shared.fill_run_count.store(0, RELAXED);
+    shared.failure_count.store(0, RELAXED);
+    StartGate start_gate;
+    prepare_the_start_gate(&start_gate, RACE_THREAD_COUNT);
+    shared.start_gate = &start_gate;
 
     thread::Thread[RACE_THREAD_COUNT] workers;
     foreach (&worker : workers)
     {
-        worker.create(&runTheRaceWorker, (void*)&shared)!!;
+        worker.create(&run_the_race_worker, (void*)&shared)!!;
     }
     foreach (&worker : workers)
     {
         worker.join()!!;
     }
-    assert(shared.fillRunCount.load(RELAXED) == 1, "the slow fill must run exactly once for the whole flock");
-    assert(shared.failureCount.load(RELAXED) == 0, "every worker must receive the shared body");
+    assert(shared.fill_run_count.load(RELAXED) == 1, "the slow fill must run exactly once for the whole flock");
+    assert(shared.failure_count.load(RELAXED) == 0, "every worker must receive the shared body");
 
-    disposeTheStartGate(&startGate);
-    disposeTheCacheEngine(cacheEngine);
+    dispose_the_start_gate(&start_gate);
+    dispose_the_cache_engine(cache_engine);
 }
 
 // -- time to live ---------------------------------------------------------------
 
-fn void probeTtlExpiryRefillsTheEntry() @test
+fn void probe_ttl_expiry_refills_the_entry() @test
 {
     @pool()
     {
-        CacheEngine* cacheEngine = createTheCacheEngine(8, 1); /* one-second time to live */
-        assert(cacheEngine != null, "the engine must create");
+        CacheEngine* cache_engine = create_the_cache_engine(8, 1); /* one-second time to live */
+        assert(cache_engine != null, "the engine must create");
 
-        CountingFill countingFill = {};
-        prepareTheCountingFill(&countingFill, "the-ttl-body");
+        CountingFill counting_fill = {};
+        prepare_the_counting_fill(&counting_fill, "the-ttl-body");
 
-        CachedBody* filledBody = getOrFillTheCache(cacheEngine, "ttl|key", &fillWithTheCountedBody, (void*)&countingFill);
-        checkTheCachedBodyText(filledBody, "the-ttl-body");
-        CachedBody* freshHit = getOrFillTheCache(cacheEngine, "ttl|key", &fillWithTheCountedBody, (void*)&countingFill);
-        checkTheCachedBodyText(freshHit, "the-ttl-body");
-        assert(countingFill.runCount.load(RELAXED) == 1, "the fresh entry must hit");
+        CachedBody* filled_body = get_or_fill_the_cache(cache_engine, "ttl|key", &fill_with_the_counted_body, (void*)&counting_fill);
+        check_the_cached_body_text(filled_body, "the-ttl-body");
+        CachedBody* fresh_hit = get_or_fill_the_cache(cache_engine, "ttl|key", &fill_with_the_counted_body, (void*)&counting_fill);
+        check_the_cached_body_text(fresh_hit, "the-ttl-body");
+        assert(counting_fill.run_count.load(RELAXED) == 1, "the fresh entry must hit");
 
         thread::sleep_ms(1300)!!; /* the entry is now past its one-second life */
 
-        CachedBody* refilledBody = getOrFillTheCache(cacheEngine, "ttl|key", &fillWithTheCountedBody, (void*)&countingFill);
-        checkTheCachedBodyText(refilledBody, "the-ttl-body");
-        assert(countingFill.runCount.load(RELAXED) == 2, "the expired entry must refill");
+        CachedBody* refilled_body = get_or_fill_the_cache(cache_engine, "ttl|key", &fill_with_the_counted_body, (void*)&counting_fill);
+        check_the_cached_body_text(refilled_body, "the-ttl-body");
+        assert(counting_fill.run_count.load(RELAXED) == 2, "the expired entry must refill");
 
-        disposeTheCacheEngine(cacheEngine);
+        dispose_the_cache_engine(cache_engine);
     };
 }
 
 // -- the capacity rule -----------------------------------------------------------
 
-fn void probeTheCapEvictsTheOldestEntryWhenNothingIsExpired() @test
+fn void probe_the_cap_evicts_the_oldest_entry_when_nothing_is_expired() @test
 {
     @pool()
     {
-        CacheEngine* cacheEngine = createTheCacheEngine(2, 60);
-        assert(cacheEngine != null, "the engine must create");
+        CacheEngine* cache_engine = create_the_cache_engine(2, 60);
+        assert(cache_engine != null, "the engine must create");
 
-        CountingFill firstFill = {};
-        CountingFill secondFill = {};
-        CountingFill thirdFill = {};
-        prepareTheCountingFill(&firstFill, "body-a");
-        prepareTheCountingFill(&secondFill, "body-b");
-        prepareTheCountingFill(&thirdFill, "body-c");
+        CountingFill first_fill = {};
+        CountingFill second_fill = {};
+        CountingFill third_fill = {};
+        prepare_the_counting_fill(&first_fill, "body-a");
+        prepare_the_counting_fill(&second_fill, "body-b");
+        prepare_the_counting_fill(&third_fill, "body-c");
 
         /* Fill "a", rest one second, fill "b": distinct expiry times, so the
            oldest entry is unambiguous even inside wall-clock seconds. */
-        getOrFillTheCache(cacheEngine, "cap|a", &fillWithTheCountedBody, (void*)&firstFill);
+        get_or_fill_the_cache(cache_engine, "cap|a", &fill_with_the_counted_body, (void*)&first_fill);
         thread::sleep_ms(1100)!!;
-        getOrFillTheCache(cacheEngine, "cap|b", &fillWithTheCountedBody, (void*)&secondFill);
+        get_or_fill_the_cache(cache_engine, "cap|b", &fill_with_the_counted_body, (void*)&second_fill);
         thread::sleep_ms(1100)!!;
-        checkTheCachedBodyText(getOrFillTheCache(cacheEngine, "cap|a", &fillWithTheCountedBody, (void*)&firstFill), "body-a");
-        assert(firstFill.runCount.load(RELAXED) == 1, "a live entry must hit");
+        check_the_cached_body_text(get_or_fill_the_cache(cache_engine, "cap|a", &fill_with_the_counted_body, (void*)&first_fill), "body-a");
+        assert(first_fill.run_count.load(RELAXED) == 1, "a live entry must hit");
 
         /* The table is at its cap of two; inserting "c" must evict "a", whose
            expiry time is the smallest. */
-        getOrFillTheCache(cacheEngine, "cap|c", &fillWithTheCountedBody, (void*)&thirdFill);
-        assert(thirdFill.runCount.load(RELAXED) == 1, "the third fill must run at the cap");
+        get_or_fill_the_cache(cache_engine, "cap|c", &fill_with_the_counted_body, (void*)&third_fill);
+        assert(third_fill.run_count.load(RELAXED) == 1, "the third fill must run at the cap");
         thread::sleep_ms(1100)!!;
-        checkTheCachedBodyText(getOrFillTheCache(cacheEngine, "cap|a", &fillWithTheCountedBody, (void*)&firstFill), "body-a");
-        assert(firstFill.runCount.load(RELAXED) == 2, "a was evicted and refilled");
+        check_the_cached_body_text(get_or_fill_the_cache(cache_engine, "cap|a", &fill_with_the_counted_body, (void*)&first_fill), "body-a");
+        assert(first_fill.run_count.load(RELAXED) == 2, "a was evicted and refilled");
 
         /* Refilling "a" at the cap must in turn evict "b", the new oldest. */
         thread::sleep_ms(1100)!!;
-        checkTheCachedBodyText(getOrFillTheCache(cacheEngine, "cap|b", &fillWithTheCountedBody, (void*)&secondFill), "body-b");
-        assert(secondFill.runCount.load(RELAXED) == 2, "b was evicted and refilled");
+        check_the_cached_body_text(get_or_fill_the_cache(cache_engine, "cap|b", &fill_with_the_counted_body, (void*)&second_fill), "body-b");
+        assert(second_fill.run_count.load(RELAXED) == 2, "b was evicted and refilled");
 
         /* The freshest entries answer from the cache. */
-        checkTheCachedBodyText(getOrFillTheCache(cacheEngine, "cap|a", &fillWithTheCountedBody, (void*)&firstFill), "body-a");
-        assert(firstFill.runCount.load(RELAXED) == 2, "a must stay cached");
-        checkTheCachedBodyText(getOrFillTheCache(cacheEngine, "cap|c", &fillWithTheCountedBody, (void*)&thirdFill), "body-c");
-        assert(thirdFill.runCount.load(RELAXED) == 2, "c went with b's refill");
+        check_the_cached_body_text(get_or_fill_the_cache(cache_engine, "cap|a", &fill_with_the_counted_body, (void*)&first_fill), "body-a");
+        assert(first_fill.run_count.load(RELAXED) == 2, "a must stay cached");
+        check_the_cached_body_text(get_or_fill_the_cache(cache_engine, "cap|c", &fill_with_the_counted_body, (void*)&third_fill), "body-c");
+        assert(third_fill.run_count.load(RELAXED) == 2, "c went with b's refill");
 
-        disposeTheCacheEngine(cacheEngine);
+        dispose_the_cache_engine(cache_engine);
     };
 }
 
-fn void probeTheCapSweepsAnExpiredEntryBeforeAFreshOne() @test
+fn void probe_the_cap_sweeps_an_expired_entry_before_a_fresh_one() @test
 {
     @pool()
     {
-        CacheEngine* cacheEngine = createTheCacheEngine(2, 1); /* one-second time to live */
-        assert(cacheEngine != null, "the engine must create");
+        CacheEngine* cache_engine = create_the_cache_engine(2, 1); /* one-second time to live */
+        assert(cache_engine != null, "the engine must create");
 
-        CountingFill firstFill = {};
-        CountingFill secondFill = {};
-        CountingFill thirdFill = {};
-        prepareTheCountingFill(&firstFill, "body-a");
-        prepareTheCountingFill(&secondFill, "body-b");
-        prepareTheCountingFill(&thirdFill, "body-c");
+        CountingFill first_fill = {};
+        CountingFill second_fill = {};
+        CountingFill third_fill = {};
+        prepare_the_counting_fill(&first_fill, "body-a");
+        prepare_the_counting_fill(&second_fill, "body-b");
+        prepare_the_counting_fill(&third_fill, "body-c");
 
-        getOrFillTheCache(cacheEngine, "sweep|a", &fillWithTheCountedBody, (void*)&firstFill);
+        get_or_fill_the_cache(cache_engine, "sweep|a", &fill_with_the_counted_body, (void*)&first_fill);
         thread::sleep_ms(1300)!!; /* "a" is expired now, and nothing else exists yet */
-        getOrFillTheCache(cacheEngine, "sweep|b", &fillWithTheCountedBody, (void*)&secondFill);
+        get_or_fill_the_cache(cache_engine, "sweep|b", &fill_with_the_counted_body, (void*)&second_fill);
 
         /* At the cap with one expired ("a") and one fresh ("b") entry: the
            expired one must be the victim, and the fresh one must survive. */
-        getOrFillTheCache(cacheEngine, "sweep|c", &fillWithTheCountedBody, (void*)&thirdFill);
-        assert(thirdFill.runCount.load(RELAXED) == 1, "the third fill must run at the cap");
-        checkTheCachedBodyText(getOrFillTheCache(cacheEngine, "sweep|b", &fillWithTheCountedBody, (void*)&secondFill), "body-b");
-        assert(secondFill.runCount.load(RELAXED) == 1, "fresh b survived");
-        checkTheCachedBodyText(getOrFillTheCache(cacheEngine, "sweep|c", &fillWithTheCountedBody, (void*)&thirdFill), "body-c");
-        assert(thirdFill.runCount.load(RELAXED) == 1, "fresh c survived");
-        checkTheCachedBodyText(getOrFillTheCache(cacheEngine, "sweep|a", &fillWithTheCountedBody, (void*)&firstFill), "body-a");
-        assert(firstFill.runCount.load(RELAXED) == 2, "expired a was swept");
+        get_or_fill_the_cache(cache_engine, "sweep|c", &fill_with_the_counted_body, (void*)&third_fill);
+        assert(third_fill.run_count.load(RELAXED) == 1, "the third fill must run at the cap");
+        check_the_cached_body_text(get_or_fill_the_cache(cache_engine, "sweep|b", &fill_with_the_counted_body, (void*)&second_fill), "body-b");
+        assert(second_fill.run_count.load(RELAXED) == 1, "fresh b survived");
+        check_the_cached_body_text(get_or_fill_the_cache(cache_engine, "sweep|c", &fill_with_the_counted_body, (void*)&third_fill), "body-c");
+        assert(third_fill.run_count.load(RELAXED) == 1, "fresh c survived");
+        check_the_cached_body_text(get_or_fill_the_cache(cache_engine, "sweep|a", &fill_with_the_counted_body, (void*)&first_fill), "body-a");
+        assert(first_fill.run_count.load(RELAXED) == 2, "expired a was swept");
 
-        disposeTheCacheEngine(cacheEngine);
+        dispose_the_cache_engine(cache_engine);
     };
 }
 
 // -- invalidation ------------------------------------------------------------------
 
-fn void probeForgettingTheKeyForcesARefill() @test
+fn void probe_forgetting_the_key_forces_a_refill() @test
 {
     @pool()
     {
-        CacheEngine* cacheEngine = createTheCacheEngine(8, 60);
-        assert(cacheEngine != null, "the engine must create");
+        CacheEngine* cache_engine = create_the_cache_engine(8, 60);
+        assert(cache_engine != null, "the engine must create");
 
-        CountingFill countingFill = {};
-        prepareTheCountingFill(&countingFill, "the-forgettable-body");
+        CountingFill counting_fill = {};
+        prepare_the_counting_fill(&counting_fill, "the-forgettable-body");
 
-        getOrFillTheCache(cacheEngine, "forget|key", &fillWithTheCountedBody, (void*)&countingFill);
-        getOrFillTheCache(cacheEngine, "forget|key", &fillWithTheCountedBody, (void*)&countingFill);
-        assert(countingFill.runCount.load(RELAXED) == 1, "the second read must hit");
+        get_or_fill_the_cache(cache_engine, "forget|key", &fill_with_the_counted_body, (void*)&counting_fill);
+        get_or_fill_the_cache(cache_engine, "forget|key", &fill_with_the_counted_body, (void*)&counting_fill);
+        assert(counting_fill.run_count.load(RELAXED) == 1, "the second read must hit");
 
-        forgetTheCacheKey(cacheEngine, "forget|key");
-        checkTheCachedBodyText(getOrFillTheCache(cacheEngine, "forget|key", &fillWithTheCountedBody, (void*)&countingFill),
+        forget_the_cache_key(cache_engine, "forget|key");
+        check_the_cached_body_text(get_or_fill_the_cache(cache_engine, "forget|key", &fill_with_the_counted_body, (void*)&counting_fill),
                 "the-forgettable-body");
-        assert(countingFill.runCount.load(RELAXED) == 2, "the forgotten key must refill");
+        assert(counting_fill.run_count.load(RELAXED) == 2, "the forgotten key must refill");
 
         /* Null engines and empty keys are accepted and do nothing. */
-        forgetTheCacheKey(null, "forget|key");
-        forgetTheCacheKey(cacheEngine, "");
+        forget_the_cache_key(null, "forget|key");
+        forget_the_cache_key(cache_engine, "");
 
-        disposeTheCacheEngine(cacheEngine);
+        dispose_the_cache_engine(cache_engine);
     };
 }
 
 // -- two engines side by side ---------------------------------------------------------
 
-fn void probeTwoEnginesStaySideBySide() @test
+fn void probe_two_engines_stay_side_by_side() @test
 {
     @pool()
     {
-        CacheEngine* responseEngine = createTheCacheEngine(4096, 60);
-        CacheEngine* epochEngine = createTheCacheEngine(16384, 30);
-        assert(responseEngine != null, "the response engine must create");
-        assert(epochEngine != null, "the epoch engine must create");
+        CacheEngine* response_engine = create_the_cache_engine(4096, 60);
+        CacheEngine* epoch_engine = create_the_cache_engine(16384, 30);
+        assert(response_engine != null, "the response engine must create");
+        assert(epoch_engine != null, "the epoch engine must create");
 
-        CountingFill responseFill = {};
-        CountingFill epochFill = {};
-        prepareTheCountingFill(&responseFill, "the-response-body");
-        prepareTheCountingFill(&epochFill, "the-epoch-body");
+        CountingFill response_fill = {};
+        CountingFill epoch_fill = {};
+        prepare_the_counting_fill(&response_fill, "the-response-body");
+        prepare_the_counting_fill(&epoch_fill, "the-epoch-body");
 
         /* The same key in both engines: each fills and answers its own body. */
-        checkTheCachedBodyText(getOrFillTheCache(responseEngine, "shared|key", &fillWithTheCountedBody, (void*)&responseFill),
+        check_the_cached_body_text(get_or_fill_the_cache(response_engine, "shared|key", &fill_with_the_counted_body, (void*)&response_fill),
                 "the-response-body");
-        checkTheCachedBodyText(getOrFillTheCache(epochEngine, "shared|key", &fillWithTheCountedBody, (void*)&epochFill),
+        check_the_cached_body_text(get_or_fill_the_cache(epoch_engine, "shared|key", &fill_with_the_counted_body, (void*)&epoch_fill),
                 "the-epoch-body");
-        assert(responseFill.runCount.load(RELAXED) == 1, "the response engine must fill its key");
-        assert(epochFill.runCount.load(RELAXED) == 1, "the epoch engine must fill its key");
+        assert(response_fill.run_count.load(RELAXED) == 1, "the response engine must fill its key");
+        assert(epoch_fill.run_count.load(RELAXED) == 1, "the epoch engine must fill its key");
 
-        checkTheCachedBodyText(getOrFillTheCache(responseEngine, "shared|key", &fillWithTheCountedBody, (void*)&responseFill),
+        check_the_cached_body_text(get_or_fill_the_cache(response_engine, "shared|key", &fill_with_the_counted_body, (void*)&response_fill),
                 "the-response-body");
-        checkTheCachedBodyText(getOrFillTheCache(epochEngine, "shared|key", &fillWithTheCountedBody, (void*)&epochFill),
+        check_the_cached_body_text(get_or_fill_the_cache(epoch_engine, "shared|key", &fill_with_the_counted_body, (void*)&epoch_fill),
                 "the-epoch-body");
-        assert(responseFill.runCount.load(RELAXED) == 1, "the response engine must hit");
-        assert(epochFill.runCount.load(RELAXED) == 1, "the epoch engine must hit");
+        assert(response_fill.run_count.load(RELAXED) == 1, "the response engine must hit");
+        assert(epoch_fill.run_count.load(RELAXED) == 1, "the epoch engine must hit");
 
-        disposeTheCacheEngine(responseEngine);
-        disposeTheCacheEngine(epochEngine);
+        dispose_the_cache_engine(response_engine);
+        dispose_the_cache_engine(epoch_engine);
     };
 }
 
 // -- cache keys and entries -------------------------------------------------------------
 
-fn void probeTheCacheKeyJoinsItsParts() @test
+fn void probe_the_cache_key_joins_its_parts() @test
 {
     @pool()
     {
-        String[3] threePartTexts = { "places", "nearby", "42" };
-        String threePartKeyText = createTheCacheKey(&threePartTexts);
-        assert(threePartKeyText == "places|nearby|42", "three parts join with the '|' separator");
+        String[3] three_part_texts = { "places", "nearby", "42" };
+        String three_part_key_text = create_the_cache_key(&three_part_texts);
+        assert(three_part_key_text == "places|nearby|42", "three parts join with the '|' separator");
 
-        String[1] onePartTexts = { "solo" };
-        assert(createTheCacheKey(&onePartTexts) == "solo", "one part joins bare");
-        String[] noParts = {};
-        assert(createTheCacheKey(noParts) == "", "no parts join to the empty key");
+        String[1] one_part_texts = { "solo" };
+        assert(create_the_cache_key(&one_part_texts) == "solo", "one part joins bare");
+        String[] no_parts = {};
+        assert(create_the_cache_key(no_parts) == "", "no parts join to the empty key");
     };
 }
 
-fn void probeTheCacheEntryCreationAndDisposal() @test
+fn void probe_the_cache_entry_creation_and_disposal() @test
 {
-    CacheEntry* cacheEntry = createTheCacheEntry("entry|key", "abc");
-    assert(cacheEntry != null, "the entry must create");
-    disposeTheCacheEntry(cacheEntry);
+    CacheEntry* cache_entry = create_the_cache_entry("entry|key", "abc");
+    assert(cache_entry != null, "the entry must create");
+    dispose_the_cache_entry(cache_entry);
 
-    assert(createTheCacheEntry("entry|key", "") == null, "an empty body is refused");
-    disposeTheCacheEntry(null);
+    assert(create_the_cache_entry("entry|key", "") == null, "an empty body is refused");
+    dispose_the_cache_entry(null);
 }
 
 // -- the compression policy ------------------------------------------------------------
 
-fn void checkTheBrotliCopyRoundTrips(CachedBody* cachedBody)
+fn void check_the_brotli_copy_round_trips(CachedBody* cached_body)
 {
-    assert(cachedBody.brotli.len > 0, "the brotli copy must exist");
-    assert(cachedBody.brotli.len < cachedBody.raw.len, "the brotli copy must be strictly smaller");
-    char* decompressedBytes = (char*)alloc::malloc(mem, cachedBody.raw.len);
-    CULongLong decompressedByteCount = (CULongLong)cachedBody.raw.len;
-    CInt decodeResult = brotliDecoderDecompress((CULongLong)cachedBody.brotli.len, (void*)cachedBody.brotli.ptr,
-            &decompressedByteCount, (void*)decompressedBytes);
-    assert(decodeResult == BROTLI_DECODER_RESULT_SUCCESS, "the brotli copy must decode");
-    assert((sz)decompressedByteCount == cachedBody.raw.len, "the decoded length must match the raw length");
-    assert(mem::equals(decompressedBytes, (void*)cachedBody.raw.ptr, cachedBody.raw.len), "the decoded bytes must match the raw bytes");
-    alloc::free(mem, decompressedBytes);
+    assert(cached_body.brotli.len > 0, "the brotli copy must exist");
+    assert(cached_body.brotli.len < cached_body.raw.len, "the brotli copy must be strictly smaller");
+    char* decompressed_bytes = (char*)alloc::malloc(mem, cached_body.raw.len);
+    CULongLong decompressed_byte_count = (CULongLong)cached_body.raw.len;
+    CInt decode_result = brotli_decoder_decompress((CULongLong)cached_body.brotli.len, (void*)cached_body.brotli.ptr,
+            &decompressed_byte_count, (void*)decompressed_bytes);
+    assert(decode_result == BROTLI_DECODER_RESULT_SUCCESS, "the brotli copy must decode");
+    assert((sz)decompressed_byte_count == cached_body.raw.len, "the decoded length must match the raw length");
+    assert(mem::equals(decompressed_bytes, (void*)cached_body.raw.ptr, cached_body.raw.len), "the decoded bytes must match the raw bytes");
+    alloc::free(mem, decompressed_bytes);
 }
 
-fn void probeTheCompressionPolicyOnBigAndSmallBodies() @test
+fn void probe_the_compression_policy_on_big_and_small_bodies() @test
 {
     @pool()
     {
-        CacheEngine* cacheEngine = createTheCacheEngine(8, 60);
-        assert(cacheEngine != null, "the engine must create");
+        CacheEngine* cache_engine = create_the_cache_engine(8, 60);
+        assert(cache_engine != null, "the engine must create");
 
         /* A compressible body of exactly the policy threshold or more gets a
            brotli copy; the copy decodes back to the raw bytes. */
-        char* compressibleBytes = (char*)mem::tmalloc(POLICY_COMPRESSIBLE_BYTE_COUNT);
-        mem::set(compressibleBytes, 'x', POLICY_COMPRESSIBLE_BYTE_COUNT);
-        CacheEntry* compressibleEntry = createTheCacheEntry("policy|big", (String)compressibleBytes[:POLICY_COMPRESSIBLE_BYTE_COUNT]);
-        assert(compressibleEntry != null, "the compressible entry must create");
-        disposeTheCacheEntry(compressibleEntry);
+        char* compressible_bytes = (char*)mem::tmalloc(POLICY_COMPRESSIBLE_BYTE_COUNT);
+        mem::set(compressible_bytes, 'x', POLICY_COMPRESSIBLE_BYTE_COUNT);
+        CacheEntry* compressible_entry = create_the_cache_entry("policy|big", (String)compressible_bytes[:POLICY_COMPRESSIBLE_BYTE_COUNT]);
+        assert(compressible_entry != null, "the compressible entry must create");
+        dispose_the_cache_entry(compressible_entry);
 
         /* The policy check runs through the engine, whose cached body carries
            the brotli copy a caller would actually receive. */
-        CountingFill bigFill = {};
-        prepareTheCountingFill(&bigFill, (String)compressibleBytes[:POLICY_COMPRESSIBLE_BYTE_COUNT]);
-        CachedBody* bigBody = getOrFillTheCache(cacheEngine, "policy|big", &fillWithTheCountedBody, (void*)&bigFill);
-        assert(bigBody != null, "the big body must fill");
-        checkTheBrotliCopyRoundTrips(bigBody);
+        CountingFill big_fill = {};
+        prepare_the_counting_fill(&big_fill, (String)compressible_bytes[:POLICY_COMPRESSIBLE_BYTE_COUNT]);
+        CachedBody* big_body = get_or_fill_the_cache(cache_engine, "policy|big", &fill_with_the_counted_body, (void*)&big_fill);
+        assert(big_body != null, "the big body must fill");
+        check_the_brotli_copy_round_trips(big_body);
 
         /* One byte under the threshold: no brotli copy, the raw bytes alone. */
-        char* smallBodyBytes = (char*)mem::tmalloc(POLICY_SMALL_BODY_BYTE_COUNT);
-        mem::set(smallBodyBytes, 'x', POLICY_SMALL_BODY_BYTE_COUNT);
-        CountingFill smallFill = {};
-        prepareTheCountingFill(&smallFill, (String)smallBodyBytes[:POLICY_SMALL_BODY_BYTE_COUNT]);
-        CachedBody* smallBody = getOrFillTheCache(cacheEngine, "policy|small", &fillWithTheCountedBody, (void*)&smallFill);
-        assert(smallBody != null, "the small body must fill");
-        assert(smallBody.brotli.len == 0, "a body under the threshold must carry no brotli bytes");
-        assert(smallBody.raw.len == POLICY_SMALL_BODY_BYTE_COUNT, "the small body must keep its raw length");
+        char* small_body_bytes = (char*)mem::tmalloc(POLICY_SMALL_BODY_BYTE_COUNT);
+        mem::set(small_body_bytes, 'x', POLICY_SMALL_BODY_BYTE_COUNT);
+        CountingFill small_fill = {};
+        prepare_the_counting_fill(&small_fill, (String)small_body_bytes[:POLICY_SMALL_BODY_BYTE_COUNT]);
+        CachedBody* small_body = get_or_fill_the_cache(cache_engine, "policy|small", &fill_with_the_counted_body, (void*)&small_fill);
+        assert(small_body != null, "the small body must fill");
+        assert(small_body.brotli.len == 0, "a body under the threshold must carry no brotli bytes");
+        assert(small_body.raw.len == POLICY_SMALL_BODY_BYTE_COUNT, "the small body must keep its raw length");
 
         /* Incompressible bytes above the threshold: the compressed form is not
            smaller, so no brotli copy is kept. */
-        char* randomBytes = (char*)mem::tmalloc(POLICY_RANDOM_BODY_BYTE_COUNT);
-        assert(fillWithTheRandomBytes(randomBytes, POLICY_RANDOM_BODY_BYTE_COUNT), "the random body must fill from urandom");
-        CountingFill randomFill = {};
-        prepareTheCountingFill(&randomFill, (String)randomBytes[:POLICY_RANDOM_BODY_BYTE_COUNT]);
-        CachedBody* randomBody = getOrFillTheCache(cacheEngine, "policy|random", &fillWithTheCountedBody, (void*)&randomFill);
-        assert(randomBody != null, "the random body must fill");
-        assert(randomBody.brotli.len == 0, "an incompressible body must carry no brotli bytes");
+        char* random_bytes = (char*)mem::tmalloc(POLICY_RANDOM_BODY_BYTE_COUNT);
+        assert(fill_with_the_random_bytes(random_bytes, POLICY_RANDOM_BODY_BYTE_COUNT), "the random body must fill from urandom");
+        CountingFill random_fill = {};
+        prepare_the_counting_fill(&random_fill, (String)random_bytes[:POLICY_RANDOM_BODY_BYTE_COUNT]);
+        CachedBody* random_body = get_or_fill_the_cache(cache_engine, "policy|random", &fill_with_the_counted_body, (void*)&random_fill);
+        assert(random_body != null, "the random body must fill");
+        assert(random_body.brotli.len == 0, "an incompressible body must carry no brotli bytes");
 
-        disposeTheCacheEngine(cacheEngine);
+        dispose_the_cache_engine(cache_engine);
     };
 }

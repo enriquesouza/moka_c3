@@ -35,11 +35,11 @@ import std::core::mem::alloc;
 // -- brotli FFI surface (one-shot encoder + decoder; project.json links
 //    brotlienc and brotlidec) -------------------------------------------------
 
-extern fn CULongLong brotliEncoderMaxCompressedSize(CULongLong inputSize) @cname("BrotliEncoderMaxCompressedSize");
-extern fn CInt brotliEncoderCompress(CInt quality, CInt lgwin, CInt mode, CULongLong inputSize, void* inputBuffer,
-        CULongLong* encodedSize, void* encodedBuffer) @cname("BrotliEncoderCompress");
-extern fn CInt brotliDecoderDecompress(CULongLong encodedSize, void* encodedBuffer, CULongLong* decodedSize,
-        void* decodedBuffer) @cname("BrotliDecoderDecompress");
+extern fn CULongLong brotli_encoder_max_compressed_size(CULongLong input_size) @cname("BrotliEncoderMaxCompressedSize");
+extern fn CInt brotli_encoder_compress(CInt quality, CInt lgwin, CInt mode, CULongLong input_size, void* input_buffer,
+        CULongLong* encoded_size, void* encoded_buffer) @cname("BrotliEncoderCompress");
+extern fn CInt brotli_decoder_decompress(CULongLong encoded_size, void* encoded_buffer, CULongLong* decoded_size,
+        void* decoded_buffer) @cname("BrotliDecoderDecompress");
 
 // The two encoder numbers are pinned by the Rust ground truth (the moka-style
 // cache twin's brotli helper): BROTLI_QUALITY = 5 and BROTLI_WINDOW = 22.
@@ -53,36 +53,36 @@ const CInt BROTLI_FALSE = 0;
 // BrotliDecoderResult's success (brotli/decode.h BROTLI_DECODER_RESULT_SUCCESS = 1).
 const CInt BROTLI_DECODER_RESULT_SUCCESS = 1;
 
-fn char* compressTheBytesWithBrotli(char* inputBytes, sz inputByteCount, sz* outCompressedByteCount)
+fn char* compress_the_bytes_with_brotli(char* input_bytes, sz input_byte_count, sz* out_compressed_byte_count)
 {
-    *outCompressedByteCount = 0;
-    if (inputBytes == null || inputByteCount == 0)
+    *out_compressed_byte_count = 0;
+    if (input_bytes == null || input_byte_count == 0)
     {
         return null;
     }
-    CULongLong maximumCompressedByteCount = brotliEncoderMaxCompressedSize((CULongLong)inputByteCount);
-    if (maximumCompressedByteCount == 0)
+    CULongLong maximum_compressed_byte_count = brotli_encoder_max_compressed_size((CULongLong)input_byte_count);
+    if (maximum_compressed_byte_count == 0)
     {
         return null;
     }
-    char* compressedBytes = (char*)alloc::malloc(mem, (sz)maximumCompressedByteCount);
-    CULongLong compressedByteCount = maximumCompressedByteCount;
-    if (brotliEncoderCompress(BROTLI_COMPRESSION_QUALITY, BROTLI_COMPRESSION_WINDOW, BROTLI_MODE_GENERIC,
-            (CULongLong)inputByteCount, (void*)inputBytes, &compressedByteCount, (void*)compressedBytes) == BROTLI_FALSE)
+    char* compressed_bytes = (char*)alloc::malloc(mem, (sz)maximum_compressed_byte_count);
+    CULongLong compressed_byte_count = maximum_compressed_byte_count;
+    if (brotli_encoder_compress(BROTLI_COMPRESSION_QUALITY, BROTLI_COMPRESSION_WINDOW, BROTLI_MODE_GENERIC,
+            (CULongLong)input_byte_count, (void*)input_bytes, &compressed_byte_count, (void*)compressed_bytes) == BROTLI_FALSE)
     {
-        alloc::free(mem, compressedBytes);
+        alloc::free(mem, compressed_bytes);
         return null;
     }
-    if (compressedByteCount >= (CULongLong)inputByteCount || compressedByteCount == 0)
+    if (compressed_byte_count >= (CULongLong)input_byte_count || compressed_byte_count == 0)
     {
         /* The zero arm is defensive: a compressor that "succeeds" with no bytes
            would reach the shrink below, and a zero-byte realloc frees the
            block — the caller would then own a freed pointer (a double free at
            the cache entry's dispose). */
-        alloc::free(mem, compressedBytes);
+        alloc::free(mem, compressed_bytes);
         return null;
     }
-    char* rightSizedBytes = (char*)alloc::realloc(mem, compressedBytes, (sz)compressedByteCount);
-    *outCompressedByteCount = (sz)compressedByteCount;
-    return rightSizedBytes;
+    char* right_sized_bytes = (char*)alloc::realloc(mem, compressed_bytes, (sz)compressed_byte_count);
+    *out_compressed_byte_count = (sz)compressed_byte_count;
+    return right_sized_bytes;
 }

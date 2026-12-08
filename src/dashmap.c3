@@ -63,7 +63,7 @@ fn Shard{Key, Value}* DashMap.shard(&self, Key key)
 }
 
 // The whole-table walkers' gate: exclude every per-shard mutator at once.
-fn void DashMap.lockAll(&self)
+fn void DashMap.lock_all(&self)
 {
 	foreach (&shard : self.shards)
 	{
@@ -71,7 +71,7 @@ fn void DashMap.lockAll(&self)
 	}
 }
 
-fn void DashMap.unlockAll(&self)
+fn void DashMap.unlock_all(&self)
 {
 	foreach (&shard : self.shards)
 	{
