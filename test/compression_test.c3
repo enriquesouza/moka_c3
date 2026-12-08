@@ -93,6 +93,20 @@ fn void probe_nil_and_empty_inputs_give_null() @test
     assert(output_byte_count == 0, "an empty refusal writes no length");
 }
 
+fn void probe_a_null_out_pointer_is_tolerated() @test
+{
+    char* input_bytes = (char*)alloc::malloc(mem, THRESHOLD_INPUT_BYTE_COUNT);
+    mem::set(input_bytes, 'y', THRESHOLD_INPUT_BYTE_COUNT);
+
+    char* compressed_bytes = compress_the_bytes_with_brotli(input_bytes, THRESHOLD_INPUT_BYTE_COUNT, null);
+    assert(compressed_bytes != null, "the threshold body must compress with a null out pointer");
+    assert(compress_the_bytes_with_brotli(null, 10, null) == null, "a null input with a null out pointer is refused");
+    assert(compress_the_bytes_with_brotli(input_bytes, 0, null) == null, "an empty input with a null out pointer is refused");
+
+    alloc::free(mem, compressed_bytes);
+    alloc::free(mem, input_bytes);
+}
+
 fn void probe_incompressible_input_is_refused() @test
 {
     char* random_bytes = (char*)alloc::malloc(mem, RANDOM_INPUT_BYTE_COUNT);

@@ -238,6 +238,121 @@ fn void probe_eight_threads_race_and_the_fill_runs_once() @test
     dispose_the_cache_engine(cache_engine);
 }
 
+// -- the flush race ---------------------------------------------------------------
+
+const int FLUSH_RACE_ROUNDS = 6;
+const long FLUSH_RACE_FLUSH_DELAY_MILLISECONDS = 40;
+const int FLUSH_RACE_CALLS_PER_FILLER = 2;
+
+struct FlushRaceShared
+{
+    CacheEngine* cache_engine;
+    String key_text;
+    String body_text;
+    TheTestRunCount fill_run_count;
+    TheTestRunCount body_failure_count;
+}
+
+fn String fill_the_flush_race_body(void* fill_context)
+{
+    FlushRaceShared* shared = (FlushRaceShared*)fill_context;
+    shared.fill_run_count.add(1, RELAXED);
+    thread::sleep_ms(RACE_FILL_SLEEP_MILLISECONDS)!!;
+    return shared.body_text;
+}
+
+fn int run_the_flush_race_filler(void* argument)
+{
+    FlushRaceShared* shared = (FlushRaceShared*)argument;
+    @pool_init(mem, 1_000_000)
+    {
+        for (int call_index = 0; call_index < FLUSH_RACE_CALLS_PER_FILLER; call_index++)
+        {
+            CachedBody* cached_body = get_or_fill_the_cache(shared.cache_engine, shared.key_text, &fill_the_flush_race_body, (void*)shared);
+            if (cached_body != null && cached_body.raw != shared.body_text)
+            {
+                shared.body_failure_count.add(1, RELAXED);
+            }
+        }
+    };
+    return 0;
+}
+
+fn int run_the_flush_race_flusher(void* argument)
+{
+    FlushRaceShared* shared = (FlushRaceShared*)argument;
+    for (int round_index = 0; round_index < FLUSH_RACE_ROUNDS; round_index++)
+    {
+        thread::sleep_ms(FLUSH_RACE_FLUSH_DELAY_MILLISECONDS)!!;
+        flush_the_whole_cache(shared.cache_engine);
+    }
+    return 0;
+}
+
+fn void probe_a_flush_during_a_fill_keeps_the_engine_coherent() @test
+{
+    CacheEngine* cache_engine = create_the_cache_engine(64, 60);
+    assert(cache_engine != null, "the engine must create");
+
+    FlushRaceShared shared = {};
+    shared.cache_engine = cache_engine;
+    shared.key_text = "flush|race|key";
+    shared.body_text = "the-shared-flush-race-body";
+    shared.fill_run_count.store(0, RELAXED);
+    shared.body_failure_count.store(0, RELAXED);
+
+    thread::Thread flusher;
+    flusher.create(&run_the_flush_race_flusher, (void*)&shared)!!;
+
+    thread::Thread[RACE_THREAD_COUNT] fillers;
+    foreach (&filler : fillers)
+    {
+        filler.create(&run_the_flush_race_filler, (void*)&shared)!!;
+    }
+    flusher.join()!!;
+    foreach (&filler : fillers)
+    {
+        filler.join()!!;
+    }
+
+    assert(shared.body_failure_count.load(RELAXED) == 0, "no caller may receive a wrong body during a flush race");
+    assert(shared.fill_run_count.load(RELAXED) >= 1, "the fill must run at least once across the flush race");
+
+    CountingFill after_race_fill = {};
+    prepare_the_counting_fill(&after_race_fill, "the-post-race-body");
+    check_the_cached_body_text(get_or_fill_the_cache(cache_engine, "flush|race|key", &fill_with_the_counted_body, (void*)&after_race_fill), "the-post-race-body");
+    check_the_cached_body_text(get_or_fill_the_cache(cache_engine, "flush|race|key", &fill_with_the_counted_body, (void*)&after_race_fill), "the-post-race-body");
+    assert(after_race_fill.run_count.load(RELAXED) == 1, "the post race engine must fill once then hit");
+
+    dispose_the_cache_engine(cache_engine);
+}
+
+fn void probe_a_flush_empties_the_count_until_a_refill() @test
+{
+    @pool()
+    {
+        CacheEngine* cache_engine = create_the_cache_engine(8, 60);
+        assert(cache_engine != null, "the engine must create");
+
+        CountingFill counting_fill = {};
+        prepare_the_counting_fill(&counting_fill, "the-flushed-body");
+
+        get_or_fill_the_cache(cache_engine, "flush|count|key", &fill_with_the_counted_body, (void*)&counting_fill);
+        assert(count_the_live_cache_entries(cache_engine) == 1, "the filled entry must count as live");
+
+        flush_the_whole_cache(cache_engine);
+        assert(count_the_live_cache_entries(cache_engine) == 0, "the flush must empty the live count");
+
+        check_the_cached_body_text(get_or_fill_the_cache(cache_engine, "flush|count|key", &fill_with_the_counted_body, (void*)&counting_fill), "the-flushed-body");
+        assert(counting_fill.run_count.load(RELAXED) == 2, "the flushed key must refill");
+        assert(count_the_live_cache_entries(cache_engine) == 1, "the refilled entry must count as live again");
+
+        flush_the_whole_cache(null);
+
+        dispose_the_cache_engine(cache_engine);
+    };
+}
+
 // -- time to live ---------------------------------------------------------------
 
 fn void probe_ttl_expiry_refills_the_entry() @test
@@ -437,6 +552,46 @@ fn void probe_the_cache_entry_creation_and_disposal() @test
 
     assert(create_the_cache_entry("entry|key", "") == null, "an empty body is refused");
     dispose_the_cache_entry(null);
+}
+
+fn void probe_a_pool_born_key_never_dangles_in_the_map() @test
+{
+    CacheEngine* cache_engine = create_the_cache_engine(8, 1);
+    assert(cache_engine != null, "the engine must create");
+
+    @pool()
+    {
+        String[] pool_key_parts = { "pool", "born", "42" };
+        String pool_key_text = create_the_cache_key(pool_key_parts);
+        char* pool_body_bytes = (char*)mem::tmalloc(2048);
+        mem::set(pool_body_bytes, 'p', 2048);
+        CountingFill pool_fill = {};
+        prepare_the_counting_fill(&pool_fill, (String)pool_body_bytes[:2048]);
+
+        CachedBody* filled_body = get_or_fill_the_cache(cache_engine, pool_key_text, &fill_with_the_counted_body, (void*)&pool_fill);
+        check_the_cached_body_text(filled_body, (String)pool_body_bytes[:2048]);
+        assert(pool_fill.run_count.load(RELAXED) == 1, "the pool born miss must fill once");
+    };
+
+    thread::sleep_ms(1300)!!;
+
+    CountingFill outside_fill = {};
+    prepare_the_counting_fill(&outside_fill, "the-outside-body");
+
+    CachedBody* refilled_body = get_or_fill_the_cache(cache_engine, "pool|born|42", &fill_with_the_counted_body, (void*)&outside_fill);
+    check_the_cached_body_text(refilled_body, "the-outside-body");
+    assert(outside_fill.run_count.load(RELAXED) == 1, "the expired entry must refill after its key's pool died");
+
+    CachedBody* hit_body = get_or_fill_the_cache(cache_engine, "pool|born|42", &fill_with_the_counted_body, (void*)&outside_fill);
+    check_the_cached_body_text(hit_body, "the-outside-body");
+    assert(outside_fill.run_count.load(RELAXED) == 1, "the refilled entry must hit without a new fill");
+
+    forget_the_cache_key(cache_engine, "pool|born|42");
+    CachedBody* second_refill = get_or_fill_the_cache(cache_engine, "pool|born|42", &fill_with_the_counted_body, (void*)&outside_fill);
+    check_the_cached_body_text(second_refill, "the-outside-body");
+    assert(outside_fill.run_count.load(RELAXED) == 2, "the forgotten key must refill again over map keys born in a dead pool");
+
+    dispose_the_cache_engine(cache_engine);
 }
 
 // -- the compression policy ------------------------------------------------------------
