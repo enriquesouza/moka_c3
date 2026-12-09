@@ -7,7 +7,7 @@ import std::time;
 import std::core::mem;
 
 const sz COMPRESS_MIN_BYTES    = 1024;
-const int SHARD_COUNT          = 16;
+const int SHARD_COUNT          = 128;
 const sz SWEEP_WINDOW          = 64;
 const long TOMBSTONE_GRACE_SEC = 5;
 
@@ -304,8 +304,10 @@ fn CachedBody* get_or_fill_the_cache(CacheEngine* cache_engine, String key_text,
 
 	if (CacheEntry* hit = cache_engine.lookup_fresh(s, key_text, now))
 	{
-		CachedBody* v = hit.view();
+		String raw_view      = hit.raw;
+		String brotli_view   = hit.brotli;
 		s.mutex.unlock();
+		CachedBody* v        = mem::tnew(CachedBody, { .raw = raw_view, .brotli = brotli_view });
 		return v;
 	}
 
