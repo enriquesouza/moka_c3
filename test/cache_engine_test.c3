@@ -24,6 +24,12 @@
 // and negative-count arms of createTheCacheKey are gone because C3 slices
 // can be neither null nor negative; the C twin's random-bytes helper became
 // the /dev/urandom read shared with compression_test.c3.
+//
+// Beyond the port: every handed view counts one reader on its owner entry,
+// the sweep never frees a tomb with a live reader and the last
+// release_the_cache_body frees it; forget/flush advance a generation so a
+// fill overtaken by invalidation answers its caller but never enters the
+// engine; and the byte-budget engine evicts by bytes as well as by count.
 
 module moka;
 
@@ -38,6 +44,9 @@ const long RACE_FILL_SLEEP_MILLISECONDS = 150;
 const sz POLICY_COMPRESSIBLE_BYTE_COUNT = 4096;
 const sz POLICY_SMALL_BODY_BYTE_COUNT = 1023;
 const sz POLICY_RANDOM_BODY_BYTE_COUNT = 8192;
+const sz BUDGET_BODY_BYTE_COUNT = 1000;
+const sz BUDGET_TOTAL_BYTE_COUNT = 2048;
+const sz BUDGET_OVERSIZE_BYTE_COUNT = 4096;
 
 // -- shared helpers ----------------------------------------------------------
 
@@ -652,6 +661,328 @@ fn void probe_the_compression_policy_on_big_and_small_bodies() @test
         CachedBody* random_body = get_or_fill_the_cache(cache_engine, "policy|random", &fill_with_the_counted_body, (void*)&random_fill);
         assert(random_body != null, "the random body must fill");
         assert(random_body.brotli.len == 0, "an incompressible body must carry no brotli bytes");
+
+        dispose_the_cache_engine(cache_engine);
+    };
+}
+
+// -- borrowed readers ----------------------------------------------------------
+
+fn void probe_a_live_reader_keeps_the_retired_entry_until_the_release() @test
+{
+    @pool()
+    {
+        CacheEngine* cache_engine = create_the_cache_engine(8, 60);
+        assert(cache_engine != null, "the engine must create");
+
+        CountingFill borrowed_fill = {};
+        CountingFill decoy_fill = {};
+        prepare_the_counting_fill(&borrowed_fill, "the-borrowed-body");
+        prepare_the_counting_fill(&decoy_fill, "the-decoy-body");
+
+        CachedBody* borrowed_body = get_or_fill_the_cache(cache_engine, "reader|key", &fill_with_the_counted_body, (void*)&borrowed_fill);
+        check_the_cached_body_text(borrowed_body, "the-borrowed-body");
+        assert(borrowed_body.entry.readers.load(RELAXED) == 1, "the handed view must hold one reader");
+
+        CachedBody* decoy_body = get_or_fill_the_cache(cache_engine, "reader|decoy", &fill_with_the_counted_body, (void*)&decoy_fill);
+        check_the_cached_body_text(decoy_body, "the-decoy-body");
+
+        forget_the_cache_key(cache_engine, "reader|key");
+        assert(count_the_live_cache_entries(cache_engine) == 1, "the forget must drop only the forgotten entry");
+        assert(cache_engine.tombs.len() == 1, "the retired entry must wait in the tombs while a reader lives");
+
+        /* Pull the retired entry past its grace and force a sweep through
+           another retire: the live reader must keep it in the tombs. */
+        borrowed_body.entry.retire_at = now_sec() - 1;
+        cache_engine.next_sweep_sec = 0;
+        forget_the_cache_key(cache_engine, "reader|decoy");
+        assert(cache_engine.tombs.len() == 2, "the sweep must not free a tomb with a live reader");
+        check_the_cached_body_text(borrowed_body, "the-borrowed-body");
+
+        release_the_cache_body(borrowed_body);
+        assert(cache_engine.tombs.len() == 1, "the last release must free the retired entry");
+
+        dispose_the_cache_engine(cache_engine);
+    };
+}
+
+fn void probe_the_release_door_tolerates_null_and_a_live_entry() @test
+{
+    @pool()
+    {
+        CacheEngine* cache_engine = create_the_cache_engine(8, 60);
+        assert(cache_engine != null, "the engine must create");
+
+        release_the_cache_body(null);
+
+        CountingFill counting_fill = {};
+        prepare_the_counting_fill(&counting_fill, "the-shared-live-body");
+
+        CachedBody* first_view = get_or_fill_the_cache(cache_engine, "live|key", &fill_with_the_counted_body, (void*)&counting_fill);
+        check_the_cached_body_text(first_view, "the-shared-live-body");
+        assert(first_view.entry.readers.load(RELAXED) == 1, "the first view must hold one reader");
+
+        CachedBody* second_view = get_or_fill_the_cache(cache_engine, "live|key", &fill_with_the_counted_body, (void*)&counting_fill);
+        check_the_cached_body_text(second_view, "the-shared-live-body");
+        assert(first_view.entry.readers.load(RELAXED) == 2, "the second view must hold a second reader");
+        assert(second_view.entry == first_view.entry, "both views must name the same owner entry");
+
+        release_the_cache_body(first_view);
+        assert(second_view.entry.readers.load(RELAXED) == 1, "the release must drop exactly one reader");
+        assert(count_the_live_cache_entries(cache_engine) == 1, "a released live entry must stay cached");
+
+        release_the_cache_body(second_view);
+        assert(count_the_live_cache_entries(cache_engine) == 1, "the last release of a live entry must keep it cached");
+
+        CachedBody* hit_view = get_or_fill_the_cache(cache_engine, "live|key", &fill_with_the_counted_body, (void*)&counting_fill);
+        check_the_cached_body_text(hit_view, "the-shared-live-body");
+        assert(counting_fill.run_count.load(RELAXED) == 1, "the released entry must still answer without a refill");
+
+        dispose_the_cache_engine(cache_engine);
+    };
+}
+
+// -- invalidation against a fill in flight ----------------------------------------
+
+struct GatedFill
+{
+    thread::Mutex gate_mutex;
+    thread::ConditionVariable gate_condition;
+    bool started;
+    bool may_finish;
+    TheTestRunCount run_count;
+    String body_text;
+}
+
+fn String fill_behind_the_gate(void* fill_context)
+{
+    GatedFill* gated_fill = (GatedFill*)fill_context;
+    gated_fill.gate_mutex.lock();
+    gated_fill.started = true;
+    gated_fill.gate_condition.broadcast()!!;
+    while (!gated_fill.may_finish)
+    {
+        gated_fill.gate_condition.wait(&gated_fill.gate_mutex)!!;
+    }
+    gated_fill.gate_mutex.unlock();
+    gated_fill.run_count.add(1, RELAXED);
+    return gated_fill.body_text;
+}
+
+struct InvalidationShared
+{
+    CacheEngine* cache_engine;
+    String key_text;
+    GatedFill* gated_fill;
+    TheTestRunCount leader_failure_count;
+}
+
+fn int run_the_invalidation_leader(void* argument)
+{
+    InvalidationShared* shared = (InvalidationShared*)argument;
+    @pool_init(mem, 1_000_000)
+    {
+        CachedBody* leader_body = get_or_fill_the_cache(shared.cache_engine, shared.key_text, &fill_behind_the_gate,
+                (void*)shared.gated_fill);
+        if (leader_body == null || leader_body.raw != shared.gated_fill.body_text)
+        {
+            shared.leader_failure_count.add(1, RELAXED);
+        }
+        release_the_cache_body(leader_body);
+    };
+    return 0;
+}
+
+fn void probe_a_forget_during_a_fill_keeps_the_result_out() @test
+{
+    CacheEngine* cache_engine = create_the_cache_engine(8, 60);
+    assert(cache_engine != null, "the engine must create");
+
+    GatedFill gated_fill = {};
+    gated_fill.gate_mutex.init()!!;
+    gated_fill.gate_condition.init()!!;
+    gated_fill.started = false;
+    gated_fill.may_finish = false;
+    gated_fill.run_count.store(0, RELAXED);
+    gated_fill.body_text = "the-overtaken-body";
+
+    InvalidationShared shared = {};
+    shared.cache_engine = cache_engine;
+    shared.key_text = "invalidation|key";
+    shared.gated_fill = &gated_fill;
+    shared.leader_failure_count.store(0, RELAXED);
+
+    thread::Thread leader;
+    leader.create(&run_the_invalidation_leader, (void*)&shared)!!;
+
+    gated_fill.gate_mutex.lock();
+    while (!gated_fill.started)
+    {
+        gated_fill.gate_condition.wait(&gated_fill.gate_mutex)!!;
+    }
+    gated_fill.gate_mutex.unlock();
+
+    forget_the_cache_key(cache_engine, shared.key_text);
+
+    gated_fill.gate_mutex.lock();
+    gated_fill.may_finish = true;
+    gated_fill.gate_condition.broadcast()!!;
+    gated_fill.gate_mutex.unlock();
+
+    leader.join()!!;
+    gated_fill.gate_mutex.destroy();
+    gated_fill.gate_condition.destroy();
+
+    assert(shared.leader_failure_count.load(RELAXED) == 0, "the overtaken leader must still answer its own body");
+    assert(count_the_live_cache_entries(cache_engine) == 0, "a fill overtaken by the forget must not enter the engine");
+
+    CountingFill refill_fill = {};
+    prepare_the_counting_fill(&refill_fill, "the-overtaken-body");
+    check_the_cached_body_text(get_or_fill_the_cache(cache_engine, "invalidation|key", &fill_with_the_counted_body, (void*)&refill_fill),
+            "the-overtaken-body");
+    assert(refill_fill.run_count.load(RELAXED) == 1, "the overtaken key must refill after the forget");
+    assert(count_the_live_cache_entries(cache_engine) == 1, "the refilled entry must be live");
+
+    dispose_the_cache_engine(cache_engine);
+}
+
+// -- the byte budget ---------------------------------------------------------------
+
+fn String make_the_pooled_body_text(sz body_byte_count, char fill_byte)
+{
+    char* body_bytes = (char*)mem::tmalloc(body_byte_count);
+    mem::set(body_bytes, fill_byte, body_byte_count);
+    return (String)body_bytes[:body_byte_count];
+}
+
+fn void probe_the_byte_budget_creation_refuses_impossible_values() @test
+{
+    assert(create_the_cache_engine_with_byte_budget(0, 60, 4096) == null, "zero capacity is refused");
+    assert(create_the_cache_engine_with_byte_budget(4, 0, 4096) == null, "zero time to live is refused");
+    assert(create_the_cache_engine_with_byte_budget(4, -1, 4096) == null, "a negative time to live is refused");
+    assert(create_the_cache_engine_with_byte_budget(4, 60, 0) == null, "a zero byte budget is refused");
+    CacheEngine* budget_engine = create_the_cache_engine_with_byte_budget(4, 60, 4096);
+    assert(budget_engine != null, "the budget engine must create");
+    dispose_the_cache_engine(budget_engine);
+    dispose_the_cache_engine(null);
+}
+
+fn void probe_the_byte_budget_evicts_the_oldest_entry_to_fit() @test
+{
+    @pool()
+    {
+        CacheEngine* cache_engine = create_the_cache_engine_with_byte_budget(64, 60, BUDGET_TOTAL_BYTE_COUNT);
+        assert(cache_engine != null, "the budget engine must create");
+
+        String body_a = make_the_pooled_body_text(BUDGET_BODY_BYTE_COUNT, 'a');
+        String body_b = make_the_pooled_body_text(BUDGET_BODY_BYTE_COUNT, 'b');
+        String body_c = make_the_pooled_body_text(BUDGET_BODY_BYTE_COUNT, 'c');
+        CountingFill first_fill = {};
+        CountingFill second_fill = {};
+        CountingFill third_fill = {};
+        prepare_the_counting_fill(&first_fill, body_a);
+        prepare_the_counting_fill(&second_fill, body_b);
+        prepare_the_counting_fill(&third_fill, body_c);
+
+        CachedBody* first_body = get_or_fill_the_cache(cache_engine, "budget|a", &fill_with_the_counted_body, (void*)&first_fill);
+        assert(cache_engine.byte_count.load(RELAXED) == BUDGET_BODY_BYTE_COUNT, "the first entry must charge its bytes");
+        thread::sleep_ms(1100)!!;
+        CachedBody* second_body = get_or_fill_the_cache(cache_engine, "budget|b", &fill_with_the_counted_body, (void*)&second_fill);
+        assert(cache_engine.byte_count.load(RELAXED) == 2 * BUDGET_BODY_BYTE_COUNT, "the second entry must charge its bytes");
+        release_the_cache_body(first_body);
+        release_the_cache_body(second_body);
+
+        /* A third full-size entry cannot fit the 2048-byte budget: the oldest
+           entry ("a", the smallest expiry time) must be evicted to fit it. */
+        CachedBody* third_body = get_or_fill_the_cache(cache_engine, "budget|c", &fill_with_the_counted_body, (void*)&third_fill);
+        check_the_cached_body_text(third_body, body_c);
+        assert(cache_engine.count.load(RELAXED) == 2, "inserting c at the byte cap must evict one entry");
+        assert(cache_engine.byte_count.load(RELAXED) == 2 * BUDGET_BODY_BYTE_COUNT, "the byte count must return to the budget");
+
+        check_the_cached_body_text(get_or_fill_the_cache(cache_engine, "budget|b", &fill_with_the_counted_body, (void*)&second_fill), body_b);
+        assert(second_fill.run_count.load(RELAXED) == 1, "b must survive c's insertion");
+        check_the_cached_body_text(get_or_fill_the_cache(cache_engine, "budget|c", &fill_with_the_counted_body, (void*)&third_fill), body_c);
+        assert(third_fill.run_count.load(RELAXED) == 1, "c must be cached after the eviction");
+
+        check_the_cached_body_text(get_or_fill_the_cache(cache_engine, "budget|a", &fill_with_the_counted_body, (void*)&first_fill), body_a);
+        assert(first_fill.run_count.load(RELAXED) == 2, "a was evicted to fit c and refilled");
+
+        release_the_cache_body(third_body);
+        dispose_the_cache_engine(cache_engine);
+    };
+}
+
+fn void probe_an_entry_bigger_than_the_whole_budget_is_never_stored() @test
+{
+    @pool()
+    {
+        CacheEngine* cache_engine = create_the_cache_engine_with_byte_budget(64, 60, BUDGET_TOTAL_BYTE_COUNT);
+        assert(cache_engine != null, "the budget engine must create");
+
+        String oversized_body_text = make_the_pooled_body_text(BUDGET_OVERSIZE_BYTE_COUNT, 'o');
+        CountingFill oversized_fill = {};
+        prepare_the_counting_fill(&oversized_fill, oversized_body_text);
+
+        CachedBody* answered_body = get_or_fill_the_cache(cache_engine, "budget|oversize", &fill_with_the_counted_body,
+                (void*)&oversized_fill);
+        check_the_cached_body_text(answered_body, oversized_body_text);
+        assert(count_the_live_cache_entries(cache_engine) == 0, "an oversized entry must not enter the engine");
+        assert(cache_engine.byte_count.load(RELAXED) == 0, "an oversized entry must charge no bytes");
+
+        release_the_cache_body(answered_body);
+        assert(cache_engine.tombs.len() == 0, "the release of an oversized entry must free it");
+
+        CachedBody* second_answer = get_or_fill_the_cache(cache_engine, "budget|oversize", &fill_with_the_counted_body,
+                (void*)&oversized_fill);
+        check_the_cached_body_text(second_answer, oversized_body_text);
+        assert(oversized_fill.run_count.load(RELAXED) == 2, "the oversized key must refill on every call");
+        release_the_cache_body(second_answer);
+
+        dispose_the_cache_engine(cache_engine);
+    };
+}
+
+fn void probe_the_byte_count_tracks_the_forget_the_flush_and_the_refill() @test
+{
+    @pool()
+    {
+        CacheEngine* cache_engine = create_the_cache_engine_with_byte_budget(64, 60, 8192);
+        assert(cache_engine != null, "the budget engine must create");
+
+        String body_a = make_the_pooled_body_text(BUDGET_BODY_BYTE_COUNT, 'a');
+        String body_b = make_the_pooled_body_text(BUDGET_BODY_BYTE_COUNT - 100, 'b');
+        CountingFill fill_a = {};
+        CountingFill fill_b = {};
+        prepare_the_counting_fill(&fill_a, body_a);
+        prepare_the_counting_fill(&fill_b, body_b);
+
+        get_or_fill_the_cache(cache_engine, "bytes|a", &fill_with_the_counted_body, (void*)&fill_a);
+        get_or_fill_the_cache(cache_engine, "bytes|b", &fill_with_the_counted_body, (void*)&fill_b);
+        assert(cache_engine.byte_count.load(RELAXED) == 2 * BUDGET_BODY_BYTE_COUNT - 100, "both entries must charge their bytes");
+
+        forget_the_cache_key(cache_engine, "bytes|a");
+        assert(cache_engine.byte_count.load(RELAXED) == BUDGET_BODY_BYTE_COUNT - 100, "the forget must uncharge the forgotten bytes");
+        assert(count_the_live_cache_entries(cache_engine) == 1, "the forget must drop one live entry");
+
+        flush_the_whole_cache(cache_engine);
+        assert(cache_engine.byte_count.load(RELAXED) == 0, "the flush must empty the byte count");
+        assert(count_the_live_cache_entries(cache_engine) == 0, "the flush must empty the live count");
+
+        get_or_fill_the_cache(cache_engine, "bytes|a", &fill_with_the_counted_body, (void*)&fill_a);
+        assert(fill_a.run_count.load(RELAXED) == 2, "the flushed key must refill");
+        assert(cache_engine.byte_count.load(RELAXED) == BUDGET_BODY_BYTE_COUNT, "the refill must charge its bytes again");
+
+        /* A compressible entry charges its brotli twin too: more than its raw
+           bytes alone, and the forget uncharges the whole footprint. */
+        String body_big = make_the_pooled_body_text(POLICY_COMPRESSIBLE_BYTE_COUNT, 'x');
+        CountingFill fill_big = {};
+        prepare_the_counting_fill(&fill_big, body_big);
+        get_or_fill_the_cache(cache_engine, "bytes|big", &fill_with_the_counted_body, (void*)&fill_big);
+        assert(cache_engine.byte_count.load(RELAXED) > BUDGET_BODY_BYTE_COUNT + POLICY_COMPRESSIBLE_BYTE_COUNT,
+                "the compressible entry must charge its brotli twin too");
+
+        forget_the_cache_key(cache_engine, "bytes|big");
+        assert(cache_engine.byte_count.load(RELAXED) == BUDGET_BODY_BYTE_COUNT, "the forget must uncharge the whole footprint");
 
         dispose_the_cache_engine(cache_engine);
     };

@@ -6,9 +6,11 @@ c3c 0.8.x.
 
 ```
 MokaC3 ── get_or_fill_the_cache(engine, "key", fill, ctx)
-          1. hit?      → borrowed view, no lock taken beyond the shard read
+          1. hit?      → borrowed view, one reader charged under the shard lock
           2. waiting?  → sleep on the leader's condvar, share the result
           3. leader?   → register in-flight, unlock, fill, compress once, store
+                        only while the generation and the budget still take it
+          then         release_the_cache_body(body) after the last read
 ```
 
 ## The port story
@@ -36,11 +38,16 @@ What the engine does, mechanically:
   every waiter wakes, re-looks-up, and shares the body. The fill runs
   exactly once (the test suite races 8 threads at one missing key with a
   150 ms slow fill to prove it).
-- **Tombstone grace — 5 seconds.** An expired or replaced entry is not freed
-  at its eviction point: it is retired into a tomb list with
+- **Tombstone grace with a reader count.** An expired or replaced entry is
+  not freed at its eviction point: it is retired into a tomb list with
   `retireAt = now + 5s`, and only a sweep one second later (at the
-  earliest) actually frees it. Views borrowed from the cache stay readable
-  through the request's send even if the entry was evicted in between.
+  earliest) actually frees it — and never an entry a reader still holds.
+  Every view `get_or_fill_the_cache` hands out (hits, waiters and the
+  leader alike) charges one reader on its owner entry under the shard
+  lock; the sweep skips tombs whose reader count is above zero, and the
+  last `release_the_cache_body` on a retired entry frees it on the spot.
+  The caller must call `release_the_cache_body` after its last read of the
+  view — that, not the grace period, is what keeps the bytes alive.
 - **Bounded sweep.** Eviction at the capacity cap scans at most
   `SWEEP_WINDOW = 64` live entries per call, rotating a cursor across the
   shards. An expired entry is the victim whenever one is in the window;
@@ -66,11 +73,21 @@ What the engine does, mechanically:
   quality 5 (73,781 bytes), which is why the per-request profile is the
   cheapest one: 2.6 times less CPU for 15 percent more bytes, and 3.6
   times more requests per second in a 512-connection saturation.
-- **Flush, forget, count.** `forgetTheCacheKey` drops one entry (call it
-  after your store's commit); `flushTheWholeCache` drops everything while
-  the engine, its capacity and TTL survive (a fill already running may
-  store its finished entry after the flush — fresh data by definition);
-  `countTheLiveCacheEntries` answers the live count for metrics.
+- **Byte budget on top of the entry cap.** `create_the_cache_engine_with_byte_budget`
+  takes an entry cap, a TTL and a byte budget: an entry is stored only if
+  `raw + brotli` fits what the budget still has, otherwise the oldest
+  entries are evicted until it fits, and an entry bigger than the whole
+  budget is never stored (it still answers the request that filled it).
+  The byte count is charged at store time and uncharged at detach, at
+  flush and on every replacement, across all 128 shards.
+  `create_the_cache_engine(n, ttl)` stays byte-unlimited.
+- **Flush, forget, generation.** `forget_the_cache_key` drops one entry
+  (call it after your store's commit); `flush_the_whole_cache` drops
+  everything while the engine, its capacity and TTL survive; both advance
+  a generation, so a fill that started under an older generation still
+  answers the caller that is waiting for it but never stores its finished
+  entry — invalidation wins over a fill in flight.
+  `count_the_live_cache_entries` answers the live count for metrics.
 
 The `dashmap` module ships inside this library: it is the ONE sharded
 concurrent map (`Shard`, `DashMap`) with per-key `shard()` selection and
@@ -79,8 +96,9 @@ capacity sweep).
 
 ## Desacoplamento — the owner law
 
-The engine is **generic**: a `String` key to a `CachedBody{raw, brotli}`
-byte cache with a TTL, single-flight fills, tombstones and a bounded sweep.
+The engine is **generic**: a `String` key to a reader-counted
+`CachedBody{raw, brotli, entry}` byte cache with a TTL, single-flight
+fills, tombstones and a bounded sweep.
 It carries **zero business strings** — no domain vocabulary anywhere in
 `src/`. Callers build their own keys with `create_the_cache_key` and bring
 their own fills (`FillFn = fn String(void*)`). It is an engine only; what
@@ -95,11 +113,13 @@ door accepts a null engine where it makes sense and does nothing.
 
 | Door | What it answers |
 |---|---|
-| `create_the_cache_engine(max_entries, ttl_sec)` | the engine, or null on impossible arguments |
+| `create_the_cache_engine(max_entries, ttl_sec)` | the engine, or null on impossible arguments; no byte limit |
+| `create_the_cache_engine_with_byte_budget(maximum_entry_count, ttl_seconds, maximum_byte_count)` | the engine with a byte budget on top of the entry cap, or null on impossible arguments (a zero byte budget included) |
 | `dispose_the_cache_engine(cache_engine)` | frees every entry, flight and tomb; accepts null |
-| `get_or_fill_the_cache(cache_engine, key_text, fill_fn, ctx)` | the single-flight get-or-fill; a borrowed `CachedBody*` |
-| `forget_the_cache_key(cache_engine, key_text)` | drops one key; next read refills |
-| `flush_the_whole_cache(cache_engine)` | drops every entry; engine survives |
+| `get_or_fill_the_cache(cache_engine, key_text, fill_fn, ctx)` | the single-flight get-or-fill; a borrowed, reader-counted `CachedBody*` |
+| `release_the_cache_body(body)` | drops one reader on the body's owner entry; frees a retired entry when the last reader leaves; accepts null; the caller must not read `raw`/`brotli` afterwards |
+| `forget_the_cache_key(cache_engine, key_text)` | drops one key and advances the generation; next read refills |
+| `flush_the_whole_cache(cache_engine)` | drops every entry, advances the generation; engine survives |
 | `count_the_live_cache_entries(cache_engine)` | live entry count, 0 for null |
 | `create_the_cache_key(parts)` | joins key parts with `\|` |
 | `create_the_cache_entry(key, raw)` | an owned entry (heap copies + brotli twin), or null for an empty body |
@@ -120,8 +140,8 @@ moka_c3/
 │   ├── compression.c3     module moka   — the ONE brotli home (FFI externs)
 │   └── dashmap.c3         module moka   — the sharded concurrent map
 └── test/
-    ├── cache_engine_test.c3   module moka — 16 probes
-    └── compression_test.c3    module moka —  8 probes
+    ├── cache_engine_test.c3   module moka — 22 probes
+    └── compression_test.c3    module moka —  9 probes
 ```
 
 One deliberate choice: the library ships a **flat module, `moka`** — engine,
@@ -139,7 +159,7 @@ Silicon ones; adjust `project.json` if yours differ).
 ```sh
 c3c build          # → build/moka_c3.c3l   (source-lib, the default target)
 c3c build moka_c3_static   # → build/moka_c3_static.a
-c3c test           # → 24 tests, including the 8-thread single-flight race
+c3c test           # → 31 tests, including the 8-thread single-flight race
 ```
 
 `project.json` links `brotlienc` + `brotlidec` from
@@ -161,26 +181,40 @@ fn void example()
 {
     @pool()
     {
-        CacheEngine* cache = create_the_cache_engine(4096, 60);
+        CacheEngine* cache = create_the_cache_engine_with_byte_budget(4096, 60, 512_000_000);
         CachedBody* body = get_or_fill_the_cache(cache, "the|thing|42",
                 &render_the_slow_thing, null);
-        // body.raw and body.brotli are good through the request's send
+        // body.raw and body.brotli stay good until release_the_cache_body
+        release_the_cache_body(body);
         dispose_the_cache_engine(cache);
     };
 }
 ```
 
-The `CachedBody*` view is borrowed: on a hit the slices are engine memory
-kept readable by the tombstone grace; on a miss they are the fill's own
-memory. Either way the view is good through the request's send, and the
-view struct itself dies with the request pool (it is `tnew`'d inside your
-`@pool` scope).
+The `CachedBody*` view is borrowed and reader-counted: on a hit the slices
+are engine memory, on a miss they are the fill's own memory, and either way
+the view holds one reader on its owner entry, so the sweep never frees the
+bytes under it. Call `release_the_cache_body(body)` after the last read —
+at the end of the response's send, or at the end of the caller's own use —
+and never touch `body.raw`/`body.brotli` afterwards. The view struct itself
+dies with the request pool (it is `tnew`'d inside your `@pool` scope).
 
 ## Tests
 
-24 probes: 20 ported whole from the C twin's munit suites, plus 4 for the
-ephemeral door.
+31 probes: 20 ported whole from the C twin's munit suites, 4 for the
+ephemeral door, and 7 for the borrowed-reader, invalidation-generation and
+byte-budget contracts.
 
+- a live reader keeps the retired entry until the release (the sweep never
+  frees a tomb with a reader, the last `release_the_cache_body` frees it)
+- the release door tolerates null and a live entry (views charge readers, a
+  released live entry stays cached)
+- a forget during a fill keeps the result out (the overtaken leader still
+  answers its caller, the engine stays empty, the key refills)
+- byte-budget creation refuses impossible values
+- the byte budget evicts the oldest entry to fit
+- an entry bigger than the whole budget is never stored
+- the byte count tracks the forget, the flush and the refill
 - an ephemeral body is brotli when the caller accepts it (decoded back as
   the check, and freed with the allocator it was asked from)
 - an ephemeral body stays raw when the caller refuses brotli

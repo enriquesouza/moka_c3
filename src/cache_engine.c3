@@ -15,6 +15,7 @@ struct CachedBody
 {
 	String raw;
 	String brotli;
+	CacheEntry* entry;
 }
 
 alias FillFn = fn String(void* ctx);
@@ -26,6 +27,9 @@ struct CacheEntry
 	String brotli;
 	long expires_at;
 	long retire_at;
+	CacheEngine* owner;
+	Atomic{sz} readers;
+	bool tomb_listed;
 }
 
 struct InFlight
@@ -50,7 +54,10 @@ struct CacheEngine
 {
 	sz max_entries;
 	long ttl_sec;
+	sz max_bytes;
 	Atomic{sz} count;
+	Atomic{sz} byte_count;
+	Atomic{long} generation;
 	sz sweep_cursor;
 	CacheMap map;
 	Mutex tomb_lock;
@@ -93,12 +100,44 @@ fn void dispose_the_cache_entry(CacheEntry* cache_entry)
 	mem::free(cache_entry);
 }
 
-fn CachedBody* CacheEntry.view(&self)
+fn sz CacheEntry.buffer_byte_count(&self) @inline => self.raw.len + self.brotli.len;
+
+fn CachedBody* CacheEntry.acquire_the_view(&self)
 {
+	self.readers.add(1, RELAXED);
 	return mem::tnew(CachedBody, {
 		.raw    = self.raw,
 		.brotli = self.brotli,
+		.entry  = self,
 	});
+}
+
+fn void release_the_cache_body(CachedBody* body)
+{
+	if (body == null) return;
+	CacheEntry* owned_entry = body.entry;
+	if (owned_entry == null) return;
+
+	sz previous_reader_count = owned_entry.readers.sub(1, RELAXED);
+	if (previous_reader_count != 1) return;
+
+	CacheEngine* owner = owned_entry.owner;
+	if (owner == null) return;
+
+	owner.tomb_lock.lock();
+	defer owner.tomb_lock.unlock();
+
+	if (!owned_entry.tomb_listed) return;
+	for (sz i = owner.tombs.len(); i > 0; i--)
+	{
+		if (owner.tombs[i - 1] == owned_entry)
+		{
+			owner.tombs.remove_at(i - 1);
+			break;
+		}
+	}
+	owned_entry.tomb_listed = false;
+	dispose_the_cache_entry(owned_entry);
 }
 
 fn void InFlight.release(&self)
@@ -112,13 +151,12 @@ fn void InFlight.release(&self)
 	}
 }
 
-fn CacheEngine* create_the_cache_engine(sz max_entries, long ttl_sec)
+fn CacheEngine* create_the_cache_engine_with_limits(sz max_entries, long ttl_sec, sz max_bytes) @private
 {
-	if (max_entries == 0 || ttl_sec < 1) return null;
-
 	CacheEngine* c = mem::new(CacheEngine, {
 		.max_entries = max_entries,
 		.ttl_sec     = ttl_sec,
+		.max_bytes   = max_bytes,
 	});
 	if (catch c.tomb_lock.init())
 	{
@@ -134,6 +172,18 @@ fn CacheEngine* create_the_cache_engine(sz max_entries, long ttl_sec)
 		return null;
 	}
 	return c;
+}
+
+fn CacheEngine* create_the_cache_engine(sz max_entries, long ttl_sec)
+{
+	if (max_entries == 0 || ttl_sec < 1) return null;
+	return create_the_cache_engine_with_limits(max_entries, ttl_sec, 0);
+}
+
+fn CacheEngine* create_the_cache_engine_with_byte_budget(sz maximum_entry_count, long ttl_seconds, sz maximum_byte_count)
+{
+	if (maximum_entry_count == 0 || ttl_seconds < 1 || maximum_byte_count == 0) return null;
+	return create_the_cache_engine_with_limits(maximum_entry_count, ttl_seconds, maximum_byte_count);
 }
 
 fn void dispose_the_cache_engine(CacheEngine* cache_engine)
@@ -168,12 +218,13 @@ fn void dispose_the_cache_engine(CacheEngine* cache_engine)
 
 fn void CacheEngine.retire(&self, CacheEntry* e)
 {
-	long now   = now_sec();
+	long now    = now_sec();
 	e.retire_at = now + TOMBSTONE_GRACE_SEC;
 
 	self.tomb_lock.lock();
 	defer self.tomb_lock.unlock();
 
+	e.tomb_listed = true;
 	self.tombs.push(e);
 	if (now < self.next_sweep_sec) return;
 
@@ -181,8 +232,9 @@ fn void CacheEngine.retire(&self, CacheEntry* e)
 	for (sz i = self.tombs.len(); i > 0; i--)
 	{
 		CacheEntry* t = self.tombs[i - 1];
-		if (now >= t.retire_at)
+		if (now >= t.retire_at && t.readers.load(RELAXED) == 0)
 		{
+			t.tomb_listed = false;
 			dispose_the_cache_entry(t);
 			self.tombs.remove_at(i - 1);
 		}
@@ -203,6 +255,7 @@ fn void CacheEngine.detach_entry(&self, CacheShard* s, CacheEntry* e)
 			(void)s.table.remove(e.key);
 		}
 		self.count.sub(1, RELAXED);
+		self.byte_count.sub(e.buffer_byte_count(), RELAXED);
 		self.retire(e);
 	}
 }
@@ -269,6 +322,19 @@ fn void CacheEngine.evict_one(&self)
 	if (victim != null) self.detach_entry(victim_s, victim);
 }
 
+fn bool CacheEngine.exceeds_the_byte_budget(&self, CacheEntry* e)
+{
+	if (self.max_bytes == 0) return false;
+	return e.buffer_byte_count() > self.max_bytes;
+}
+
+fn bool CacheEngine.needs_the_eviction_for(&self, CacheEntry* e)
+{
+	if (self.count.load(RELAXED) >= self.max_entries) return true;
+	if (self.max_bytes == 0) return false;
+	return self.byte_count.load(RELAXED) + e.buffer_byte_count() > self.max_bytes;
+}
+
 fn void CacheEngine.put_entry(&self, CacheShard* s, CacheEntry* e)
 {
 	e.expires_at = now_sec() + self.ttl_sec;
@@ -278,6 +344,7 @@ fn void CacheEngine.put_entry(&self, CacheShard* s, CacheEntry* e)
 		slot = prev;
 		if (slot.entry != null)
 		{
+			self.byte_count.sub(slot.entry.buffer_byte_count(), RELAXED);
 			self.retire(slot.entry);
 		}
 		else
@@ -289,6 +356,7 @@ fn void CacheEngine.put_entry(&self, CacheShard* s, CacheEntry* e)
 	{
 		self.count.add(1, RELAXED);
 	}
+	self.byte_count.add(e.buffer_byte_count(), RELAXED);
 	slot.entry = e;
 	s.table.set(e.key, slot);
 }
@@ -304,11 +372,9 @@ fn CachedBody* get_or_fill_the_cache(CacheEngine* cache_engine, String key_text,
 
 	if (CacheEntry* hit = cache_engine.lookup_fresh(s, key_text, now))
 	{
-		String raw_view      = hit.raw;
-		String brotli_view   = hit.brotli;
+		CachedBody* view = hit.acquire_the_view();
 		s.mutex.unlock();
-		CachedBody* v        = mem::tnew(CachedBody, { .raw = raw_view, .brotli = brotli_view });
-		return v;
+		return view;
 	}
 
 	if (try slot = s.table.get(key_text) && slot.flight != null)
@@ -328,7 +394,7 @@ fn CachedBody* get_or_fill_the_cache(CacheEngine* cache_engine, String key_text,
 		CachedBody* v = null;
 		if (wait_ok && f.ok)
 		{
-			if (CacheEntry* hit = cache_engine.lookup_fresh(s, key_text, now_sec())) v = hit.view();
+			if (CacheEntry* hit = cache_engine.lookup_fresh(s, key_text, now_sec())) v = hit.acquire_the_view();
 		}
 		f.release();
 		s.mutex.unlock();
@@ -349,27 +415,53 @@ fn CachedBody* get_or_fill_the_cache(CacheEngine* cache_engine, String key_text,
 
 	Slot slot = {};
 	if (try prev = s.table.get(f.key)) slot = prev;
+	String slot_key = f.key;
+	if (slot.entry != null) slot_key = slot.entry.key;
 	slot.flight = f;
-	s.table.set(slot.entry != null ? slot.entry.key : f.key, slot);
+	s.table.set(slot_key, slot);
+	long fill_generation = cache_engine.generation.load(RELAXED);
 	s.mutex.unlock();
 
 	String raw        = fill_function(fill_context);
 	CacheEntry* entry = create_the_cache_entry(key_text, raw);
-	CachedBody* view  = entry != null ? entry.view() : null;
+	CachedBody* view  = null;
 
 	if (entry != null)
 	{
-		if (cache_engine.count.load(RELAXED) < cache_engine.max_entries)
+		entry.owner = cache_engine;
+		s.mutex.lock();
+		view = entry.acquire_the_view();
+		s.mutex.unlock();
+
+		if (cache_engine.exceeds_the_byte_budget(entry))
+		{
+			cache_engine.retire(entry);
+		}
+		else if (!cache_engine.needs_the_eviction_for(entry))
 		{
 			s.mutex.lock();
-			cache_engine.put_entry(s, entry);
+			if (cache_engine.generation.load(RELAXED) == fill_generation)
+			{
+				cache_engine.put_entry(s, entry);
+			}
+			else
+			{
+				cache_engine.retire(entry);
+			}
 			s.mutex.unlock();
 		}
 		else
 		{
 			cache_engine.map.lock_all();
-			while (cache_engine.count.load(RELAXED) >= cache_engine.max_entries) cache_engine.evict_one();
-			cache_engine.put_entry(s, entry);
+			while (cache_engine.needs_the_eviction_for(entry)) cache_engine.evict_one();
+			if (cache_engine.generation.load(RELAXED) == fill_generation)
+			{
+				cache_engine.put_entry(s, entry);
+			}
+			else
+			{
+				cache_engine.retire(entry);
+			}
 			cache_engine.map.unlock_all();
 		}
 	}
@@ -404,6 +496,7 @@ fn void forget_the_cache_key(CacheEngine* cache_engine, String key_text)
 	s.mutex.lock();
 	defer s.mutex.unlock();
 
+	cache_engine.generation.add(1, RELAXED);
 	if (try slot = s.table.get(key_text) && slot.entry != null)
 	{
 		cache_engine.detach_entry(s, slot.entry);
@@ -417,6 +510,7 @@ fn void flush_the_whole_cache(CacheEngine* cache_engine)
 	cache_engine.map.lock_all();
 	defer cache_engine.map.unlock_all();
 
+	cache_engine.generation.add(1, RELAXED);
 	foreach (&s : cache_engine.map.shards)
 	{
 		foreach (it : s.table.iter())
@@ -426,6 +520,7 @@ fn void flush_the_whole_cache(CacheEngine* cache_engine)
 		s.table.clear();
 	}
 	cache_engine.count.store(0, RELAXED);
+	cache_engine.byte_count.store(0, RELAXED);
 }
 
 fn long count_the_live_cache_entries(CacheEngine* cache_engine)
