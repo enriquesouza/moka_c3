@@ -6,6 +6,13 @@
 // is refused per the module policy (the compressed form is never kept when it
 // is not strictly smaller).
 //
+// The ephemeral door (a body rendered per request, never cached) rides the
+// same suite: it answers brotli only when the caller accepts it, the body
+// reaches the ephemeral minimum and the copy is strictly smaller; every other
+// case answers the very slice it was given, and the brotli copy it answers
+// comes from the allocator the caller handed in (freed with mem here, which
+// the sanitizer would refuse for memory from any other allocator).
+//
 // The C twin read a random-bytes helper for the incompressible-input case;
 // the random module is not ported, so this file carries the one /dev/urandom
 // read helper both cache suites share (the engine suite's
@@ -22,6 +29,8 @@ import std::core::mem;
 const sz ROUNDTRIP_INPUT_BYTE_COUNT = 100000;
 const sz THRESHOLD_INPUT_BYTE_COUNT = 1024;
 const sz RANDOM_INPUT_BYTE_COUNT = 16384;
+const sz EPHEMERAL_BELOW_MINIMUM_BYTE_COUNT = 2047;
+const sz EPHEMERAL_MINIMUM_BYTE_COUNT = 2048;
 /* 20 bytes, repeats evenly into 100000 */
 const String PATTERN_TEXT = "moka::body::pattern;";
 
@@ -134,4 +143,61 @@ fn void probe_the_result_is_strictly_smaller_at_the_policy_threshold() @test
 
     alloc::free(mem, compressed_bytes);
     alloc::free(mem, input_bytes);
+}
+
+fn void probe_the_ephemeral_body_is_brotli_when_the_caller_accepts_it() @test
+{
+    char[] raw_bytes = alloc::alloc_array(mem, char, ROUNDTRIP_INPUT_BYTE_COUNT);
+    fill_with_the_pattern_text(raw_bytes.ptr, raw_bytes.len);
+
+    CompressedBody answer = compress_the_ephemeral_body(mem, (String)raw_bytes, true);
+    assert(answer.is_brotli, "an accepted ephemeral body comes back as brotli");
+    assert(answer.bytes.len < raw_bytes.len, "the ephemeral brotli copy is strictly smaller");
+    check_the_decoded_bytes_match_the_input(answer.bytes.ptr, answer.bytes.len, raw_bytes.ptr, raw_bytes.len);
+
+    mem::free((void*)answer.bytes.ptr);
+    mem::free((void*)raw_bytes.ptr);
+}
+
+fn void probe_the_ephemeral_body_stays_raw_when_the_caller_refuses_brotli() @test
+{
+    char[] raw_bytes = alloc::alloc_array(mem, char, ROUNDTRIP_INPUT_BYTE_COUNT);
+    fill_with_the_pattern_text(raw_bytes.ptr, raw_bytes.len);
+
+    CompressedBody answer = compress_the_ephemeral_body(mem, (String)raw_bytes, false);
+    assert(!answer.is_brotli, "a refused ephemeral body is not marked as brotli");
+    assert(answer.bytes.ptr == raw_bytes.ptr && answer.bytes.len == raw_bytes.len, "a refused ephemeral body is the very slice given");
+
+    mem::free((void*)raw_bytes.ptr);
+}
+
+fn void probe_the_ephemeral_body_stays_raw_below_the_minimum() @test
+{
+    char[] short_bytes = alloc::alloc_array(mem, char, EPHEMERAL_BELOW_MINIMUM_BYTE_COUNT);
+    fill_with_the_pattern_text(short_bytes.ptr, short_bytes.len);
+    CompressedBody short_answer = compress_the_ephemeral_body(mem, (String)short_bytes, true);
+    assert(!short_answer.is_brotli, "an ephemeral body below the minimum is not compressed");
+    assert(short_answer.bytes.ptr == short_bytes.ptr && short_answer.bytes.len == short_bytes.len, "a body below the minimum is the very slice given");
+
+    char[] least_bytes = alloc::alloc_array(mem, char, EPHEMERAL_MINIMUM_BYTE_COUNT);
+    fill_with_the_pattern_text(least_bytes.ptr, least_bytes.len);
+    CompressedBody least_answer = compress_the_ephemeral_body(mem, (String)least_bytes, true);
+    assert(least_answer.is_brotli, "an ephemeral body at the minimum is compressed");
+    check_the_decoded_bytes_match_the_input(least_answer.bytes.ptr, least_answer.bytes.len, least_bytes.ptr, least_bytes.len);
+
+    mem::free((void*)least_answer.bytes.ptr);
+    mem::free((void*)least_bytes.ptr);
+    mem::free((void*)short_bytes.ptr);
+}
+
+fn void probe_the_ephemeral_body_stays_raw_when_incompressible() @test
+{
+    char[] random_bytes = alloc::alloc_array(mem, char, RANDOM_INPUT_BYTE_COUNT);
+    assert(fill_with_the_random_bytes(random_bytes.ptr, random_bytes.len), "urandom must fill the body");
+
+    CompressedBody answer = compress_the_ephemeral_body(mem, (String)random_bytes, true);
+    assert(!answer.is_brotli, "an incompressible ephemeral body is not marked as brotli");
+    assert(answer.bytes.ptr == random_bytes.ptr && answer.bytes.len == random_bytes.len, "an incompressible ephemeral body is the very slice given");
+
+    mem::free((void*)random_bytes.ptr);
 }

@@ -1,11 +1,11 @@
 # moka_c3
 
-**Moka-style TTL cache for C3** — a 16-shard single-flight cache with a time
+**Moka-style TTL cache for C3** — a 128-shard single-flight cache with a time
 to live, tombstone grace and brotli body twins. Compiled and tested with
 c3c 0.8.x.
 
 ```
-MokaC3 ── getOrFillTheCache(engine, "key", fill, ctx)
+MokaC3 ── get_or_fill_the_cache(engine, "key", fill, ctx)
           1. hit?      → borrowed view, no lock taken beyond the shard read
           2. waiting?  → sleep on the leader's condvar, share the result
           3. leader?   → register in-flight, unlock, fill, compress once, store
@@ -20,10 +20,14 @@ bounded work, and compression is paid once per fill — never per request.
 
 What the engine does, mechanically:
 
-- **16 shards.** One `DashMap{String, Slot, 16}`: each shard is a
+- **128 shards.** One `DashMap{String, Slot, 128}`: each shard is a
   `std::collections::map::HashMap` behind its own `Mutex`. A key lands in
-  `key.hash() % 16`. Contention spreads; a get-then-set critical section
-  holds exactly one shard lock.
+  `key.hash() % 128`. Contention spreads; a get-then-set critical section
+  holds exactly one shard lock. One hot key always lands on one shard, so
+  the shard count never spreads a single hot key: measured on an M3 Max,
+  one key costs 41 ns per hit alone and 97 to 148 ns per hit with 16 to
+  1024 threads hammering it, with 16, 128 and 512 shards alike (7 to 10
+  million hits per second on that one lock).
 - **Single-flight fills, never under the lock.** On a miss, the caller that
   arrives first becomes the leader: it registers an `InFlight` record under
   the shard lock, then **unlocks and fills**. Concurrent callers for the same
@@ -47,6 +51,21 @@ What the engine does, mechanically:
   compressed form is kept only when it is strictly smaller; otherwise the
   raw bytes stand alone. Compressing per response would cap a one-core box
   at a fraction of its throughput; per-fill compression amortizes it away.
+- **Ephemeral bodies — the one case with nothing to cache.** A body that is
+  composed per request (a per-request token inside it, like a boot
+  payload) has no fill to pay for, so it cannot carry a brotli twin.
+  `compress_the_ephemeral_body` compresses it per request, only when the
+  caller accepts brotli, only from `EPHEMERAL_COMPRESS_MIN_BYTES` (2048)
+  up, and only while the copy is strictly smaller; it answers the very
+  slice given in every other case. It uses a cheaper profile than the
+  cached twin — quality 1, window 20 — and writes the copy into the
+  allocator the caller hands in (the request arena), so the copy dies with
+  the request. Measured in process on an M3 Max, a 684,786-byte boot body
+  costs 0.92 ms and comes back as 89,520 bytes; the same body costs
+  2.36 ms at quality 4 (78,123 bytes) and 3.83 ms at the cached twin's
+  quality 5 (73,781 bytes), which is why the per-request profile is the
+  cheapest one: 2.6 times less CPU for 15 percent more bytes, and 3.6
+  times more requests per second in a 512-connection saturation.
 - **Flush, forget, count.** `forgetTheCacheKey` drops one entry (call it
   after your store's commit); `flushTheWholeCache` drops everything while
   the engine, its capacity and TTL survive (a fill already running may
@@ -63,7 +82,7 @@ capacity sweep).
 The engine is **generic**: a `String` key to a `CachedBody{raw, brotli}`
 byte cache with a TTL, single-flight fills, tombstones and a bounded sweep.
 It carries **zero business strings** — no domain vocabulary anywhere in
-`src/`. Callers build their own keys with `createTheCacheKey` and bring
+`src/`. Callers build their own keys with `create_the_cache_key` and bring
 their own fills (`FillFn = fn String(void*)`). It is an engine only; what
 you cache is your business.
 
@@ -76,18 +95,19 @@ door accepts a null engine where it makes sense and does nothing.
 
 | Door | What it answers |
 |---|---|
-| `createTheCacheEngine(maxEntries, ttlSec)` | the engine, or null on impossible arguments |
-| `disposeTheCacheEngine(engine)` | frees every entry, flight and tomb; accepts null |
-| `getOrFillTheCache(engine, key, fillFn, ctx)` | the single-flight get-or-fill; a borrowed `CachedBody*` |
-| `forgetTheCacheKey(engine, key)` | drops one key; next read refills |
-| `flushTheWholeCache(engine)` | drops every entry; engine survives |
-| `countTheLiveCacheEntries(engine)` | live entry count, 0 for null |
-| `createTheCacheKey(parts[])` | joins key parts with `\|` |
-| `createTheCacheEntry(key, raw)` | an owned entry (heap copies + brotli twin), or null for an empty body |
-| `disposeTheCacheEntry(entry)` | the ONE disposer of `CacheEntry`; accepts null |
-| `compressTheBytesWithBrotli(bytes, len, *outLen)` | heap-owned smaller bytes, or null (empty / failed / not smaller) |
+| `create_the_cache_engine(max_entries, ttl_sec)` | the engine, or null on impossible arguments |
+| `dispose_the_cache_engine(cache_engine)` | frees every entry, flight and tomb; accepts null |
+| `get_or_fill_the_cache(cache_engine, key_text, fill_fn, ctx)` | the single-flight get-or-fill; a borrowed `CachedBody*` |
+| `forget_the_cache_key(cache_engine, key_text)` | drops one key; next read refills |
+| `flush_the_whole_cache(cache_engine)` | drops every entry; engine survives |
+| `count_the_live_cache_entries(cache_engine)` | live entry count, 0 for null |
+| `create_the_cache_key(parts)` | joins key parts with `\|` |
+| `create_the_cache_entry(key, raw)` | an owned entry (heap copies + brotli twin), or null for an empty body |
+| `dispose_the_cache_entry(cache_entry)` | the ONE disposer of `CacheEntry`; accepts null |
+| `compress_the_bytes_with_brotli(bytes, len, *out_len)` | heap-owned smaller bytes, or null (empty / failed / not smaller) |
+| `compress_the_ephemeral_body(allocator, raw_bytes, wants_brotli)` | a `CompressedBody`: the brotli copy from that allocator when accepted and smaller, else the very slice given |
 
-Plus the map itself: `DashMap.init/free/shard/lockAll/unlockAll` on
+Plus the map itself: `DashMap.init/free/shard/lock_all/unlock_all` on
 `DashMap{Key, Value, SHARD_COUNT}`.
 
 ## Layout and module
@@ -100,8 +120,8 @@ moka_c3/
 │   ├── compression.c3     module moka   — the ONE brotli home (FFI externs)
 │   └── dashmap.c3         module moka   — the sharded concurrent map
 └── test/
-    ├── cache_engine_test.c3   module moka — 12 probes
-    └── compression_test.c3    module moka —  4 probes
+    ├── cache_engine_test.c3   module moka — 16 probes
+    └── compression_test.c3    module moka —  8 probes
 ```
 
 One deliberate choice: the library ships a **flat module, `moka`** — engine,
@@ -119,7 +139,7 @@ Silicon ones; adjust `project.json` if yours differ).
 ```sh
 c3c build          # → build/moka_c3.c3l   (source-lib, the default target)
 c3c build moka_c3_static   # → build/moka_c3_static.a
-c3c test           # → 16 tests, including the 8-thread single-flight race
+c3c test           # → 24 tests, including the 8-thread single-flight race
 ```
 
 `project.json` links `brotlienc` + `brotlidec` from
@@ -135,17 +155,17 @@ Copy `build/moka_c3.c3l` into your project's `lib/`, add `"moka_c3"` to your
 ```c3
 import moka;
 
-fn String renderTheSlowThing(void* ctx) { ... } // your fill
+fn String render_the_slow_thing(void* ctx) { ... } // your fill
 
 fn void example()
 {
     @pool()
     {
-        CacheEngine* cache = createTheCacheEngine(4096, 60);
-        CachedBody* body = getOrFillTheCache(cache, "the|thing|42",
-                &renderTheSlowThing, null);
+        CacheEngine* cache = create_the_cache_engine(4096, 60);
+        CachedBody* body = get_or_fill_the_cache(cache, "the|thing|42",
+                &render_the_slow_thing, null);
         // body.raw and body.brotli are good through the request's send
-        disposeTheCacheEngine(cache);
+        dispose_the_cache_engine(cache);
     };
 }
 ```
@@ -158,8 +178,15 @@ view struct itself dies with the request pool (it is `tnew`'d inside your
 
 ## Tests
 
-16 probes ported whole from the C twin's munit suites:
+24 probes: 20 ported whole from the C twin's munit suites, plus 4 for the
+ephemeral door.
 
+- an ephemeral body is brotli when the caller accepts it (decoded back as
+  the check, and freed with the allocator it was asked from)
+- an ephemeral body stays raw when the caller refuses brotli
+- an ephemeral body stays raw below the 2048-byte minimum and is
+  compressed at it
+- an incompressible ephemeral body stays raw
 - engine creation refuses impossible values
 - get-or-fill runs the fill once and then hits
 - an empty fill is never stored
