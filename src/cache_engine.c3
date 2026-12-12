@@ -128,14 +128,7 @@ fn void release_the_cache_body(CachedBody* body)
 	defer owner.tomb_lock.unlock();
 
 	if (!owned_entry.tomb_listed) return;
-	for (sz i = owner.tombs.len(); i > 0; i--)
-	{
-		if (owner.tombs[i - 1] == owned_entry)
-		{
-			owner.tombs.remove_at(i - 1);
-			break;
-		}
-	}
+	owner.tombs.remove_last_item(owned_entry);
 	owned_entry.tomb_listed = false;
 	dispose_the_cache_entry(owned_entry);
 }
@@ -368,59 +361,67 @@ fn CachedBody* get_or_fill_the_cache(CacheEngine* cache_engine, String key_text,
 	CacheShard* s = cache_engine.map.shard(key_text);
 	long now      = now_sec();
 
-	s.mutex.lock();
+	InFlight* f = null;
+	long fill_generation = 0;
 
-	if (CacheEntry* hit = cache_engine.lookup_fresh(s, key_text, now))
+	s.mutex.@in_lock()
 	{
-		CachedBody* view = hit.acquire_the_view();
-		s.mutex.unlock();
-		return view;
-	}
-
-	if (try slot = s.table.get(key_text) && slot.flight != null)
-	{
-		InFlight* f = slot.flight;
-		f.waiters++;
-		bool wait_ok = true;
-		while (!f.done)
+		if (CacheEntry* hit = cache_engine.lookup_fresh(s, key_text, now))
 		{
-			if (catch f.cond.wait(&s.mutex))
+			return hit.acquire_the_view();
+		}
+
+		if (try slot = s.table.get(key_text) && slot.flight != null)
+		{
+			f = slot.flight;
+			f.waiters++;
+			bool wait_ok = true;
+			while (!f.done)
 			{
-				wait_ok = false;
-				break;
+				if (catch f.cond.wait(&s.mutex))
+				{
+					wait_ok = false;
+					break;
+				}
 			}
+
+			CachedBody* v = null;
+			if (wait_ok && f.ok)
+			{
+				if (CacheEntry* hit = cache_engine.lookup_fresh(s, key_text, now_sec()))
+				{
+					v = hit.acquire_the_view();
+				}
+			}
+			f.release();
+			return v;
 		}
 
-		CachedBody* v = null;
-		if (wait_ok && f.ok)
+		f = mem::new(InFlight, {
+			.key     = key_text.copy(mem),
+			.waiters = 1,
+		});
+		if (catch f.cond.init())
 		{
-			if (CacheEntry* hit = cache_engine.lookup_fresh(s, key_text, now_sec())) v = hit.acquire_the_view();
+			f.key.free(mem);
+			mem::free(f);
+			return null;
 		}
-		f.release();
-		s.mutex.unlock();
-		return v;
-	}
 
-	InFlight* f = mem::new(InFlight, {
-		.key     = key_text.copy(mem),
-		.waiters = 1,
-	});
-	if (catch f.cond.init())
-	{
-		f.key.free(mem);
-		mem::free(f);
-		s.mutex.unlock();
-		return null;
-	}
-
-	Slot slot = {};
-	if (try prev = s.table.get(f.key)) slot = prev;
-	String slot_key = f.key;
-	if (slot.entry != null) slot_key = slot.entry.key;
-	slot.flight = f;
-	s.table.set(slot_key, slot);
-	long fill_generation = cache_engine.generation.load(RELAXED);
-	s.mutex.unlock();
+		Slot slot = {};
+		if (try prev = s.table.get(f.key))
+		{
+			slot = prev;
+		}
+		String slot_key = f.key;
+		if (slot.entry != null)
+		{
+			slot_key = slot.entry.key;
+		}
+		slot.flight = f;
+		s.table.set(slot_key, slot);
+		fill_generation = cache_engine.generation.load(RELAXED);
+	};
 
 	String raw        = fill_function(fill_context);
 	CacheEntry* entry = create_the_cache_entry(key_text, raw);
@@ -429,9 +430,10 @@ fn CachedBody* get_or_fill_the_cache(CacheEngine* cache_engine, String key_text,
 	if (entry != null)
 	{
 		entry.owner = cache_engine;
-		s.mutex.lock();
-		view = entry.acquire_the_view();
-		s.mutex.unlock();
+		s.mutex.@in_lock()
+		{
+			view = entry.acquire_the_view();
+		};
 
 		if (cache_engine.exceeds_the_byte_budget(entry))
 		{
@@ -439,16 +441,17 @@ fn CachedBody* get_or_fill_the_cache(CacheEngine* cache_engine, String key_text,
 		}
 		else if (!cache_engine.needs_the_eviction_for(entry))
 		{
-			s.mutex.lock();
-			if (cache_engine.generation.load(RELAXED) == fill_generation)
+			s.mutex.@in_lock()
 			{
-				cache_engine.put_entry(s, entry);
-			}
-			else
-			{
-				cache_engine.retire(entry);
-			}
-			s.mutex.unlock();
+				if (cache_engine.generation.load(RELAXED) == fill_generation)
+				{
+					cache_engine.put_entry(s, entry);
+				}
+				else
+				{
+					cache_engine.retire(entry);
+				}
+			};
 		}
 		else
 		{
@@ -466,24 +469,25 @@ fn CachedBody* get_or_fill_the_cache(CacheEngine* cache_engine, String key_text,
 		}
 	}
 
-	s.mutex.lock();
-	f.done = true;
-	f.ok   = entry != null;
-	if (try cur = s.table.get(f.key) && cur.flight == f)
+	s.mutex.@in_lock()
 	{
-		cur.flight = null;
-		if (cur.entry != null)
+		f.done = true;
+		f.ok   = entry != null;
+		if (try cur = s.table.get(f.key) && cur.flight == f)
 		{
-			s.table.set(cur.entry.key, cur);
+			cur.flight = null;
+			if (cur.entry != null)
+			{
+				s.table.set(cur.entry.key, cur);
+			}
+			else
+			{
+				(void)s.table.remove(f.key);
+			}
 		}
-		else
-		{
-			(void)s.table.remove(f.key);
-		}
-	}
-	(void)f.cond.broadcast();
-	f.release();
-	s.mutex.unlock();
+		(void)f.cond.broadcast();
+		f.release();
+	};
 
 	return view;
 }
