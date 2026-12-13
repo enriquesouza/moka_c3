@@ -150,21 +150,34 @@ an import and consumers `import moka;` once. (The original twin carried
 `moka::collections::dashmap` as a nested module; the flat module is simpler
 and is documented here rather than silently changed.)
 
-## Build and test
+## Build, dependencies, and test
 
-Prerequisites: [c3c](https://github.com/c3lang/c3c) 0.8.x and brotli
-(`brew install brotli` on macOS — the paths below are the Homebrew Apple
-Silicon ones; adjust `project.json` if yours differ).
+Prerequisites: [c3c](https://github.com/c3lang/c3c) `0.8.x` and system `brotli`:
+
+- **macOS (Homebrew)**: `brew install brotli`
+- **Ubuntu / Debian**: `sudo apt install libbrotli-dev`
+- **Fedora / RHEL**: `sudo dnf install brotli-devel`
 
 ```sh
-c3c build          # → build/moka_c3.c3l   (source-lib, the default target)
+c3c build                  # → build/moka_c3.c3l   (source-lib, the default target)
 c3c build moka_c3_static   # → build/moka_c3_static.a
-c3c test           # → 39 tests (31 probes + 8 Lean conformance tests)
+c3c test                   # → 39 tests (31 probes + 8 Lean conformance tests)
+c3c benchmark bench        # → -O3 native benchmark suite
 ```
 
-`project.json` links `brotlienc` + `brotlidec` from
-`/opt/homebrew/opt/brotli/lib` with an rpath link-arg, so the test binary
-and the static library run without `DYLD_LIBRARY_PATH`.
+`project.json` configures `linker-search-paths` and `-Wl,-rpath` for `/opt/homebrew/opt/brotli/lib` (Homebrew Apple Silicon). On macOS Intel (`/usr/local/opt/brotli/lib`) or Linux (standard system linker paths), update or remove `linker-search-paths` and `link-args` in `project.json` accordingly.
+
+## Benchmarks
+
+Measured on Apple M3 Max (16 cores, macOS arm64), `c3c 0.8.6` (LLVM 23.1.2), `-O3` (`c3c benchmark bench --benchmark-csv-report`):
+
+| Benchmark | Iterations | Avg Latency | StdDev | Throughput |
+| --- | ---: | ---: | ---: | ---: |
+| `cache_hit_hot` | 50,000 | 49 ns | 16 ns | ~20.4M ops/s |
+| `cache_hit_64_keys_cycling` | 50,000 | 41 ns | 13 ns | ~24.4M ops/s |
+| `cache_miss_fill_1kb` | 2,000 | 17.19 us | 2.88 us | ~58.2k ops/s |
+| `brotli_compress_4kb_json` | 2,000 | 21.64 us | 6.74 us | ~46.2k ops/s |
+| `ephemeral_compress_4kb_json` | 5,000 | 6.27 us | 1.03 us | ~160k ops/s |
 
 ## Using it as a dependency
 
