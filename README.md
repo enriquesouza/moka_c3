@@ -153,19 +153,19 @@ To force one-shot compression with quality `5`, call `char[]? compressed = moka:
 
 ### 3. Using `DashMap` directly
 
-`DashMap` provides a standalone 128-shard lock-striped hash map (`moka::dashmap`):
+`DashMap` provides a standalone sharded lock-striped hash map (`moka::dashmap`):
 
 ```c3
 import moka;
 
-DashMap{String, long} counters;
-if (try _ = counters.init(mem))
+DashMap{String, long, 128} counters;
+if (@ok(counters.init(mem)))
 {
 	defer counters.free();
 	Shard{String, long}* shard = counters.shard("requests");
-	shard.lock.lock();
-	shard.map["requests"] = 1;
-	shard.lock.unlock();
+	shard.mutex.lock();
+	shard.table["requests"] = 1;
+	shard.mutex.unlock();
 }
 ```
 
