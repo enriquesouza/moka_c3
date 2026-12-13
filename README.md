@@ -91,10 +91,10 @@ What the engine does, mechanically:
 
 The `dashmap` module ships inside this library: it is the ONE sharded
 concurrent map (`Shard`, `DashMap`) with per-key `shard()` selection and
-`lockAll`/`unlockAll` for the whole-table walks (dispose, flush, the
+`lock_all`/`unlock_all` for the whole-table walks (dispose, flush, the
 capacity sweep).
 
-## Desacoplamento — the owner law
+## Decoupling — the owner law
 
 The engine is **generic**: a `String` key to a reader-counted
 `CachedBody{raw, brotli, entry}` byte cache with a TTL, single-flight
@@ -122,9 +122,9 @@ door accepts a null engine where it makes sense and does nothing.
 | `flush_the_whole_cache(cache_engine)` | drops every entry, advances the generation; engine survives |
 | `count_the_live_cache_entries(cache_engine)` | live entry count, 0 for null |
 | `create_the_cache_key(parts)` | joins key parts with `\|` |
-| `create_the_cache_entry(key, raw)` | an owned entry (heap copies + brotli twin), or null for an empty body |
+| `create_the_cache_entry(key, raw)` | an owned entry (heap copies + brotli twin), or `EMPTY_CACHE_BODY~` for an empty body |
 | `dispose_the_cache_entry(cache_entry)` | the ONE disposer of `CacheEntry`; accepts null |
-| `compress_the_bytes_with_brotli(bytes, len, *out_len)` | heap-owned smaller bytes, or null (empty / failed / not smaller) |
+| `compress_the_bytes_with_brotli(allocator, input_bytes)` | `char[]?` — allocator-owned smaller bytes, or `BROTLI_INVALID_INPUT` / `BROTLI_COMPRESSION_FAILED` / `BROTLI_NOT_SMALLER` |
 | `compress_the_ephemeral_body(allocator, raw_bytes, wants_brotli)` | a `CompressedBody`: the brotli copy from that allocator when accepted and smaller, else the very slice given |
 
 Plus the map itself: `DashMap.init/free/shard/lock_all/unlock_all` on
@@ -159,7 +159,7 @@ Silicon ones; adjust `project.json` if yours differ).
 ```sh
 c3c build          # → build/moka_c3.c3l   (source-lib, the default target)
 c3c build moka_c3_static   # → build/moka_c3_static.a
-c3c test           # → 31 tests, including the 8-thread single-flight race
+c3c test           # → 39 tests (31 probes + 8 Lean conformance tests)
 ```
 
 `project.json` links `brotlienc` + `brotlidec` from

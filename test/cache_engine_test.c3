@@ -38,6 +38,7 @@ import std::thread;
 import std::atomic;
 import std::core::mem::alloc;
 import std::core::mem;
+import std::time::clock;
 
 const int RACE_THREAD_COUNT = 8;
 const long RACE_FILL_SLEEP_MILLISECONDS = 150;
@@ -555,11 +556,14 @@ fn void probe_the_cache_key_joins_its_parts() @test
 
 fn void probe_the_cache_entry_creation_and_disposal() @test
 {
-    CacheEntry* cache_entry = create_the_cache_entry("entry|key", "abc");
-    assert(cache_entry != null, "the entry must create");
-    dispose_the_cache_entry(cache_entry);
+    CacheEntry*? cache_entry = create_the_cache_entry("entry|key", "abc");
+    assert(@ok(cache_entry), "the entry must create");
+    if (try entry = cache_entry)
+    {
+        dispose_the_cache_entry(entry);
+    }
 
-    assert(create_the_cache_entry("entry|key", "") == null, "an empty body is refused");
+    assert(@catch(create_the_cache_entry("entry|key", "")) == EMPTY_CACHE_BODY, "an empty body is refused");
     dispose_the_cache_entry(null);
 }
 
@@ -630,9 +634,12 @@ fn void probe_the_compression_policy_on_big_and_small_bodies() @test
            brotli copy; the copy decodes back to the raw bytes. */
         char* compressible_bytes = (char*)mem::tmalloc(POLICY_COMPRESSIBLE_BYTE_COUNT);
         mem::set(compressible_bytes, 'x', POLICY_COMPRESSIBLE_BYTE_COUNT);
-        CacheEntry* compressible_entry = create_the_cache_entry("policy|big", (String)compressible_bytes[:POLICY_COMPRESSIBLE_BYTE_COUNT]);
-        assert(compressible_entry != null, "the compressible entry must create");
-        dispose_the_cache_entry(compressible_entry);
+        CacheEntry*? compressible_entry = create_the_cache_entry("policy|big", (String)compressible_bytes[:POLICY_COMPRESSIBLE_BYTE_COUNT]);
+        assert(@ok(compressible_entry), "the compressible entry must create");
+        if (try entry = compressible_entry)
+        {
+            dispose_the_cache_entry(entry);
+        }
 
         /* The policy check runs through the engine, whose cached body carries
            the brotli copy a caller would actually receive. */
@@ -693,8 +700,8 @@ fn void probe_a_live_reader_keeps_the_retired_entry_until_the_release() @test
 
         /* Pull the retired entry past its grace and force a sweep through
            another retire: the live reader must keep it in the tombs. */
-        borrowed_body.entry.retire_at = now_sec() - 1;
-        cache_engine.next_sweep_sec = 0;
+        borrowed_body.entry.retire_at = (Clock)0;
+        cache_engine.next_sweep_at = (Clock)0;
         forget_the_cache_key(cache_engine, "reader|decoy");
         assert(cache_engine.tombs.len() == 2, "the sweep must not free a tomb with a live reader");
         check_the_cached_body_text(borrowed_body, "the-borrowed-body");

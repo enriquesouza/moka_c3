@@ -25,49 +25,50 @@ struct CompressedBody
     bool is_brotli;
 }
 
-fn sz encode_the_bytes_with_brotli(CInt quality, CInt lgwin, char* input_bytes, sz input_byte_count,
-        char* compressed_bytes, sz compressed_capacity) @private
+excuse { BROTLI_INVALID_INPUT, BROTLI_COMPRESSION_FAILED, BROTLI_NOT_SMALLER }
+
+fn char[]? encode_the_bytes_with_brotli(CInt quality, CInt lgwin, char[] input_bytes, char[] compressed_bytes) @private
 {
-    CULongLong encoded_byte_count = (CULongLong)compressed_capacity;
-    if (brotli_encoder_compress(quality, lgwin, BROTLI_MODE_GENERIC, (CULongLong)input_byte_count, (void*)input_bytes,
-            &encoded_byte_count, (void*)compressed_bytes) == BROTLI_FALSE)
+    CULongLong encoded_byte_count = (CULongLong)compressed_bytes.len;
+    if (brotli_encoder_compress(quality, lgwin, BROTLI_MODE_GENERIC, (CULongLong)input_bytes.len, (void*)input_bytes.ptr,
+            &encoded_byte_count, (void*)compressed_bytes.ptr) == BROTLI_FALSE)
     {
-        return 0;
+        return BROTLI_COMPRESSION_FAILED~;
     }
-    if (encoded_byte_count == 0 || encoded_byte_count >= (CULongLong)input_byte_count)
+    if (encoded_byte_count == 0 || encoded_byte_count >= (CULongLong)input_bytes.len)
     {
-        return 0;
+        return BROTLI_NOT_SMALLER~;
     }
-    return (sz)encoded_byte_count;
+    return compressed_bytes[:(sz)encoded_byte_count];
 }
 
-fn char* compress_the_bytes_with_brotli(char* input_bytes, sz input_byte_count, sz* out_compressed_byte_count)
+fn char[]? compress_the_bytes_with_brotli(Allocator allocator, char[] input_bytes)
 {
-    if (out_compressed_byte_count != null)
+    if (input_bytes.len <= 0 || input_bytes.ptr == null)
     {
-        *out_compressed_byte_count = 0;
+        return BROTLI_INVALID_INPUT~;
     }
-    if (input_bytes == null || input_byte_count == 0)
+    CULongLong maximum_compressed_byte_count = brotli_encoder_max_compressed_size((CULongLong)input_bytes.len);
+    if (maximum_compressed_byte_count == 0 || maximum_compressed_byte_count > (CULongLong)sz::max)
     {
-        return null;
+        return BROTLI_COMPRESSION_FAILED~;
     }
-    CULongLong maximum_compressed_byte_count = brotli_encoder_max_compressed_size((CULongLong)input_byte_count);
-    if (maximum_compressed_byte_count == 0)
+    char[]? compressed_bytes = alloc::alloc_array_try(allocator, char, (sz)maximum_compressed_byte_count);
+    if (catch err = compressed_bytes)
     {
-        return null;
+        return err~;
     }
-    char* compressed_bytes = (char*)alloc::malloc(mem, (sz)maximum_compressed_byte_count);
-    sz compressed_byte_count = encode_the_bytes_with_brotli(BROTLI_COMPRESSION_QUALITY, BROTLI_COMPRESSION_WINDOW,
-            input_bytes, input_byte_count, compressed_bytes, (sz)maximum_compressed_byte_count);
-    if (compressed_byte_count == 0)
+    defer catch alloc::free(allocator, compressed_bytes.ptr);
+    char[]? compressed = encode_the_bytes_with_brotli(BROTLI_COMPRESSION_QUALITY, BROTLI_COMPRESSION_WINDOW,
+            input_bytes, compressed_bytes);
+    if (catch err = compressed)
     {
-        alloc::free(mem, compressed_bytes);
-        return null;
+        return err~;
     }
-    char* right_sized_bytes = (char*)alloc::realloc(mem, compressed_bytes, compressed_byte_count);
-    if (out_compressed_byte_count != null)
+    char[]? right_sized_bytes = alloc::realloc_array_try(allocator, compressed_bytes.ptr, char, compressed.len);
+    if (catch err = right_sized_bytes)
     {
-        *out_compressed_byte_count = compressed_byte_count;
+        return err~;
     }
     return right_sized_bytes;
 }
@@ -75,24 +76,28 @@ fn char* compress_the_bytes_with_brotli(char* input_bytes, sz input_byte_count, 
 fn CompressedBody compress_the_ephemeral_body(Allocator allocator, String raw_bytes, bool wants_brotli)
 {
     CompressedBody answer = { .bytes = raw_bytes };
-    if (!wants_brotli || raw_bytes.len < EPHEMERAL_COMPRESS_MIN_BYTES)
+    if (!wants_brotli || raw_bytes.len < EPHEMERAL_COMPRESS_MIN_BYTES || raw_bytes.ptr == null)
     {
         return answer;
     }
     CULongLong maximum_compressed_byte_count = brotli_encoder_max_compressed_size((CULongLong)raw_bytes.len);
-    if (maximum_compressed_byte_count == 0)
+    if (maximum_compressed_byte_count == 0 || maximum_compressed_byte_count > (CULongLong)sz::max)
     {
         return answer;
     }
-    char[] compressed_room = alloc::alloc_array(allocator, char, (sz)maximum_compressed_byte_count);
-    sz compressed_byte_count = encode_the_bytes_with_brotli(EPHEMERAL_BROTLI_QUALITY, EPHEMERAL_BROTLI_WINDOW,
-            raw_bytes.ptr, raw_bytes.len, compressed_room.ptr, compressed_room.len);
-    if (compressed_byte_count == 0)
+    char[]? compressed_room = alloc::alloc_array_try(allocator, char, (sz)maximum_compressed_byte_count);
+    if (catch compressed_room)
     {
-        alloc::free(allocator, (void*)compressed_room.ptr);
         return answer;
     }
-    answer.bytes = (String)compressed_room[:compressed_byte_count];
+    char[]? compressed = encode_the_bytes_with_brotli(EPHEMERAL_BROTLI_QUALITY, EPHEMERAL_BROTLI_WINDOW,
+            (char[])raw_bytes, compressed_room);
+    if (catch compressed)
+    {
+        alloc::free(allocator, compressed_room.ptr);
+        return answer;
+    }
+    answer.bytes = (String)compressed;
     answer.is_brotli = true;
     return answer;
 }

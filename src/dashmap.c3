@@ -15,19 +15,19 @@ struct DashMap <Key, Value, SHARD_COUNT>
 	Allocator allocator;
 }
 
-fn DashMap* DashMap.init(&self, Allocator allocator)
+fn DashMap*? DashMap.init(&self, Allocator allocator)
 {
 	self.allocator = allocator;
 	foreach (i, &shard : self.shards)
 	{
-		if (catch shard.mutex.init())
+		if (catch err = shard.mutex.init())
 		{
-			for (sz j = 0; j < i; j++)
+			foreach (&initialized : self.shards[:i])
 			{
-				self.shards[j].table.free();
-				self.shards[j].mutex.destroy();
+				initialized.table.free();
+				initialized.mutex.destroy();
 			}
-			return null;
+			return err~;
 		}
 		shard.table.init(allocator);
 	}

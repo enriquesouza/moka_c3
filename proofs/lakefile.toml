@@ -1,0 +1,10 @@
+name = "MokaSpec"
+version = "0.1.0"
+defaultTargets = ["MokaSpec", "gen_vectors"]
+
+[[lean_lib]]
+name = "MokaSpec"
+
+[[lean_exe]]
+name = "gen_vectors"
+root = "GenVectors"
