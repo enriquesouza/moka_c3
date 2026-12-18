@@ -1,0 +1,37 @@
+# Build & compiler outputs
+build/
+obj/
+out/
+lib/
+*.c3l
+*.o
+*.d
+*.a
+*.lib
+*.dylib
+*.so
+*.dSYM/
+
+# Lean 4 build artifacts
+proofs/.lake/
+proofs/.build/
+*.olean
+*.ilean
+
+# Local DBs, tooling & caches
+*.sqlite
+*.sqlite-*
+*.db
+*.db-*
+graphify-out/
+.graphify_*
+.graphify_cache/
+.gortex/
+.gortex-cache/
+.graph-savings/
+.zcode/
+.mimosa/
+.fallow/
+.idea/
+*.code-workspace
+.DS_Store
